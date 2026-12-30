@@ -1,0 +1,82 @@
+import os
+from datetime import UTC, datetime
+
+import psycopg
+from fastapi import FastAPI, HTTPException, Response
+from psycopg.rows import dict_row
+
+from .ksef import BASE_URLS, KsefClient, KsefError
+from .sync import SyncConflict, SyncResult, synchronize
+
+INVOICE_COLUMNS = """id, status, processing_note, ksef_number, permanent_storage_date, form_code,
+    invoice_type, invoice_number, issue_date, due_date, paid, bank_account,
+    seller_nip, seller_name, seller_address, buyer_id, buyer_name, buyer_address,
+    currency, net_amount, vat_amount, gross_amount, created_at"""
+
+app = FastAPI(title="InvoiceFlow")
+
+
+def connect(**options) -> psycopg.Connection:
+    # Adres i dane logowania pochodzą ze zmiennych PGHOST, PGUSER itd.
+    return psycopg.connect(row_factory=dict_row, **options)
+
+
+@app.get("/health")
+def health():
+    with connect() as connection:
+        connection.execute("SELECT 1")
+    return {"status": "ok"}
+
+
+@app.post("/sync")
+def sync() -> SyncResult:
+    """Pobiera nowe faktury zakupowe z KSeF."""
+    environment = os.environ.get("KSEF_ENV") or "test"
+    nip, token = os.environ.get("KSEF_NIP"), os.environ.get("KSEF_TOKEN")
+    if environment not in BASE_URLS:
+        raise HTTPException(503, "KSEF_ENV musi mieć wartość test, demo albo prod")
+    if not nip or not token:
+        raise HTTPException(503, "Uzupełnij KSEF_NIP i KSEF_TOKEN w pliku .env")
+    first_day = os.environ.get("KSEF_SYNC_FROM")
+    sync_from = datetime.fromisoformat(first_day).replace(tzinfo=UTC) if first_day else None
+    try:
+        with connect(autocommit=True) as connection, KsefClient(environment) as client:
+            return synchronize(connection, client, environment, nip, token, sync_from)
+    except SyncConflict as error:
+        raise HTTPException(409, str(error)) from error
+    except KsefError as error:
+        raise HTTPException(502, str(error)) from error
+
+
+@app.get("/invoices")
+def list_invoices():
+    with connect() as connection:
+        return connection.execute(
+            f"SELECT {INVOICE_COLUMNS} FROM invoices ORDER BY issue_date DESC, id DESC"
+        ).fetchall()
+
+
+@app.get("/invoices/{invoice_id}")
+def get_invoice(invoice_id: int):
+    with connect() as connection:
+        invoice = connection.execute(
+            f"SELECT {INVOICE_COLUMNS} FROM invoices WHERE id = %s", (invoice_id,)
+        ).fetchone()
+        if invoice is None:
+            raise HTTPException(404, "Nie ma takiej faktury")
+        invoice["items"] = connection.execute(
+            """SELECT position, description, unit, quantity, unit_price, amount,
+                      amounts_include_vat, vat_rate, before_correction
+               FROM invoice_items WHERE invoice_id = %s ORDER BY position""",
+            (invoice_id,),
+        ).fetchall()
+    return invoice
+
+
+@app.get("/invoices/{invoice_id}/xml")
+def get_invoice_xml(invoice_id: int):
+    with connect() as connection:
+        invoice = connection.execute("SELECT xml FROM invoices WHERE id = %s", (invoice_id,)).fetchone()
+    if invoice is None:
+        raise HTTPException(404, "Nie ma takiej faktury")
+    return Response(invoice["xml"], media_type="application/xml")

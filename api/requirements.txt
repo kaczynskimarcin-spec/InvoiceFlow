@@ -1,0 +1,6 @@
+cryptography==51.0.1
+defusedxml==0.7.1
+fastapi==0.170.8
+httpx==0.29.0
+psycopg[binary]==3.3.11
+uvicorn==0.58.0

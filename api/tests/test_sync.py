@@ -1,0 +1,210 @@
+import base64
+import hashlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import app.main as main
+import httpx
+import psycopg
+import pytest
+from app.ksef import KsefClient
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from fastapi.testclient import TestClient
+from samples import CONSULTING, fa3
+
+TEST_DB = "invoiceflow_test"
+SELLER, BUYER = "1111111111", "2222222222"
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def certificate() -> str:
+    name, now = x509.Name([]), datetime.now(UTC)
+    built = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(KEY.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .sign(KEY, hashes.SHA256())
+    )  # fmt: skip
+    return base64.b64encode(built.public_bytes(serialization.Encoding.DER)).decode()
+
+
+CERTIFICATE = certificate()
+
+
+class FakeKsef:
+    """Odpowiada jak API KSeF, z małymi stronami, żeby sprawdzić stronicowanie."""
+
+    page_size = 2
+
+    def __init__(self):
+        self.invoices, self.queries, self.downloads = [], [], []
+        self.token = "sekret"
+        self.download_limit = None
+        self.hwm = datetime.now(UTC)
+
+    def add(self, number: int, xml: bytes | None = None, form="FA (3)"):
+        xml = xml or fa3(SELLER, BUYER, f"FV/{number}", CONSULTING)
+        self.invoices.append(
+            {
+                "ksefNumber": f"{SELLER}-20261230-{number:012X}-AA",
+                "invoiceNumber": f"FV/{number}",
+                "issueDate": "2026-12-30",
+                "permanentStorageDate": (self.hwm - timedelta(hours=1)).isoformat(),
+                "seller": {"nip": SELLER, "name": "Żółta Łódź"},
+                "buyer": {"identifier": {"type": "Nip", "value": BUYER}, "name": "Firma"},
+                "netAmount": 2001.10, "vatAmount": 460.25, "grossAmount": 2461.35, "currency": "PLN",
+                "invoiceType": "Vat", "formCode": {"systemCode": form, "schemaVersion": "1-0E", "value": "FA"},
+                "invoiceHash": base64.b64encode(hashlib.sha256(xml).digest()).decode(),
+                "xml": xml,
+            }
+        )  # fmt: skip
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v2")
+        now = datetime.now(UTC)
+        if path == "/security/public-key-certificates":
+            item = {"certificate": CERTIFICATE, "publicKeyId": "key", "usage": ["KsefTokenEncryption"]}
+            dates = {"validFrom": (now - timedelta(1)).isoformat(), "validTo": (now + timedelta(1)).isoformat()}
+            return httpx.Response(200, json=[item | dates])
+        if path == "/auth/challenge":
+            return httpx.Response(200, json={"challenge": "c", "timestampMs": 123})
+        if path == "/auth/ksef-token":
+            oaep = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+            secret = KEY.decrypt(base64.b64decode(json.loads(request.content)["encryptedToken"]), oaep).decode()
+            self.login_ok = secret == f"{self.token}|123"
+            return httpx.Response(202, json={"referenceNumber": "ref", "authenticationToken": {"token": "op"}})
+        if path == "/auth/rev2/ref":
+            ok = {"code": 200, "description": "OK"}
+            bad = {"code": 450, "description": "Uwierzytelnianie zakończone niepowodzeniem", "details": ["Zły token."]}
+            return httpx.Response(200, json={"status": ok if self.login_ok else bad})
+        if path == "/auth/token/redeem":
+            return httpx.Response(200, json={"accessToken": {"token": "access"}})
+
+        assert request.headers["Authorization"] == "Bearer access"
+        if path == "/invoices/query/metadata":
+            body = json.loads(request.content)
+            self.queries.append(body)
+            assert body["subjectType"] == "Subject2"
+            start = datetime.fromisoformat(body["dateRange"]["from"])
+            end = datetime.fromisoformat(body["dateRange"].get("to", self.hwm.isoformat()))
+            found = [i for i in self.invoices if start <= datetime.fromisoformat(i["permanentStorageDate"]) <= end]
+            first = int(request.url.params["pageOffset"]) * self.page_size
+            page = found[first : first + self.page_size]
+            return httpx.Response(
+                200,
+                json={
+                    "hasMore": first + self.page_size < len(found),
+                    "isTruncated": False,
+                    "permanentStorageHwmDate": min(end, self.hwm).isoformat(),
+                    "invoices": [{k: v for k, v in i.items() if k != "xml"} for i in page],
+                },
+            )
+        number = path.removeprefix("/invoices/ksef/")
+        if self.download_limit is not None and len(self.downloads) >= self.download_limit:
+            return httpx.Response(429, headers={"Retry-After": "1800"})
+        self.downloads.append(number)
+        return httpx.Response(200, content=next(i["xml"] for i in self.invoices if i["ksefNumber"] == number))
+
+
+@pytest.fixture(scope="module")
+def database():
+    """Testy piszą do osobnej bazy, tworzonej i usuwanej na czas przebiegu."""
+    source = os.environ["PGDATABASE"]
+    with psycopg.connect(dbname=source, autocommit=True) as admin:
+        admin.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
+        admin.execute(f"CREATE DATABASE {TEST_DB}")
+        with psycopg.connect(dbname=TEST_DB) as connection:
+            for migration in sorted(Path("/db/migrations").glob("*.sql")):
+                connection.execute(migration.read_text(encoding="utf-8"))
+        os.environ["PGDATABASE"] = TEST_DB
+        yield
+        os.environ["PGDATABASE"] = source
+        admin.execute(f"DROP DATABASE {TEST_DB} WITH (FORCE)")
+
+
+@pytest.fixture
+def ksef(database, monkeypatch):
+    with psycopg.connect() as connection:
+        connection.execute("TRUNCATE invoices, invoice_items, ksef_sync")
+    fake = FakeKsef()
+    for name, value in {"KSEF_ENV": "test", "KSEF_NIP": BUYER, "KSEF_TOKEN": "sekret", "KSEF_SYNC_FROM": ""}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        main, "KsefClient", lambda env: KsefClient(env, transport=httpx.MockTransport(fake), sleep=lambda _: None)
+    )
+    return fake
+
+
+@pytest.fixture
+def client():
+    return TestClient(main.app)
+
+
+def test_downloads_only_new_invoices(ksef, client):
+    for number in range(1, 6):
+        ksef.add(number)
+    assert client.post("/sync").json() == {"fetched": 5, "complete": True, "retry_after": None}
+
+    invoices = client.get("/invoices").json()
+    assert len(invoices) == 5
+    invoice = client.get(f"/invoices/{invoices[-1]['id']}").json()
+    assert (invoice["status"], invoice["invoice_number"], invoice["seller_name"]) == ("new", "FV/1", "Żółta Łódź")
+    assert (invoice["net_amount"], invoice["gross_amount"]) == (2001.10, 2461.35)
+    assert [item["description"] for item in invoice["items"]] == ["Usługi doradcze", "Licencja na oprogramowanie"]
+    assert client.get(f"/invoices/{invoice['id']}/xml").content == ksef.invoices[0]["xml"]
+
+    # Kolejna synchronizacja zaczyna tam, gdzie skończyła poprzednia
+    previous_hwm, ksef.hwm = ksef.hwm, ksef.hwm + timedelta(hours=2)
+    ksef.add(6)
+    assert client.post("/sync").json()["fetched"] == 1
+    assert datetime.fromisoformat(ksef.queries[-1]["dateRange"]["from"]) == previous_hwm
+    assert len(ksef.downloads) == 6
+
+
+def test_resumes_after_rate_limit(ksef, client):
+    for number in range(1, 4):
+        ksef.add(number)
+    ksef.download_limit = 2
+    assert client.post("/sync").json() == {"fetched": 2, "complete": False, "retry_after": 1800}
+    ksef.download_limit = None
+    assert client.post("/sync").json() == {"fetched": 1, "complete": True, "retry_after": None}
+    assert len(ksef.downloads) == len(set(ksef.downloads)) == 3
+
+
+def test_long_history_is_split_into_windows(ksef, client, monkeypatch):
+    monkeypatch.setenv("KSEF_SYNC_FROM", f"{datetime.now(UTC) - timedelta(days=200):%Y-%m-%d}")
+    ksef.add(1)
+    assert client.post("/sync").json()["fetched"] == 1
+    ranges = [query["dateRange"] for query in ksef.queries]
+    assert len(ranges) == 3
+    assert [r["from"] for r in ranges[1:]] == [r["to"] for r in ranges[:-1]]
+
+
+def test_unknown_schema_goes_to_review(ksef, client):
+    ksef.add(1, xml=b"<Invoice/>", form="PEF (3)")
+    assert client.post("/sync").json()["fetched"] == 1
+    invoice = client.get("/invoices").json()[0]
+    assert (invoice["status"], invoice["gross_amount"]) == ("needs_review", 2461.35)
+
+
+def test_reports_problems(ksef, client, monkeypatch):
+    ksef.add(1)
+    ksef.invoices[0]["invoiceHash"] = "inny"
+    response = client.post("/sync")
+    assert (response.status_code, client.get("/invoices").json()) == (502, [])
+    assert "Skrót" in response.json()["detail"]
+
+    ksef.token = "nowy"
+    response = client.post("/sync")
+    assert response.status_code == 502
+    assert "Zły token" in response.json()["detail"]
+
+    monkeypatch.setenv("KSEF_NIP", "3333333333")
+    assert client.post("/sync").status_code == 409
+    monkeypatch.setenv("KSEF_TOKEN", "")
+    assert client.post("/sync").status_code == 503
+    assert client.get("/invoices/999999").status_code == 404

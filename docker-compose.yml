@@ -25,7 +25,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    environment:
+    environment: &pg_env
       PGHOST: db
       PGDATABASE: ${POSTGRES_DB}
       PGUSER: ${POSTGRES_USER}
@@ -33,6 +33,41 @@ services:
     volumes:
       - ./db:/db:ro
     entrypoint: ["bash", "/db/migrate.sh"]
+
+  api:
+    build:
+      context: ./api
+      target: prod
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *pg_env
+      KSEF_ENV: ${KSEF_ENV:-test}
+      KSEF_NIP: ${KSEF_NIP:-}
+      KSEF_TOKEN: ${KSEF_TOKEN:-}
+      KSEF_SYNC_FROM: ${KSEF_SYNC_FROM:-}
+    ports:
+      - "127.0.0.1:${API_PORT:-8010}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # docker compose run --rm --build test
+  test:
+    profiles: ["test"]
+    build:
+      context: ./api
+      target: test
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: *pg_env
+    volumes:
+      - ./db:/db:ro
 
 volumes:
   db_data:

@@ -1,32 +1,64 @@
 # InvoiceFlow
 
-System automatyzujący obieg faktur w firmie: od wiadomości e-mail, przez odczyt i weryfikację, po zapis danych.
+System automatyzujący obieg faktur zakupowych w firmie: pobiera je z KSeF, zapisuje w bazie i przygotowuje do weryfikacji.
 
 ## Uruchomienie
 
 Wymagany jest Docker z Compose.
 
 ```bash
-cp .env.example .env    # ustaw własne POSTGRES_PASSWORD
-docker compose up -d
-docker compose logs migrate
+cp .env.example .env    # ustaw POSTGRES_PASSWORD, KSEF_NIP i KSEF_TOKEN
+docker compose up -d --build
+curl -X POST http://localhost:8010/sync
 ```
 
-Baza działa pod `127.0.0.1:5433`. Port zmienisz przez `POSTGRES_PORT` w `.env`.
+| Adres | Działanie |
+| --- | --- |
+| `POST /sync` | pobiera nowe faktury zakupowe z KSeF |
+| `GET /invoices` | lista faktur |
+| `GET /invoices/{id}` | faktura z pozycjami |
+| `GET /invoices/{id}/xml` | oryginalny XML z KSeF |
+
+Dokumentacja API: http://localhost:8010/docs. Usługa i baza są dostępne tylko z tego komputera.
+
+## Połączenie z KSeF
+
+Token generuje się w aplikacji KSeF. Wystarczy uprawnienie do przeglądania faktur.
+`KSEF_ENV` wybiera środowisko: `test`, `demo` albo `prod`. Jedna baza obsługuje jedną firmę i jedno środowisko.
+
+Synchronizacja jest przyrostowa i wznawia się po przerwaniu lub wyczerpaniu limitu zapytań.
+Nowa faktura pojawia się po kilku minutach, bo pobierany jest tylko zakres, który KSeF oznaczył jako kompletny.
+Ministerstwo zaleca odstęp co najmniej 15 minut między cyklicznymi synchronizacjami.
+
+### Bez własnej firmy
+
+Skrypt zakłada w publicznym środowisku testowym KSeF fikcyjną firmę, wystawia jej trzy faktury i wypisuje wartości do `.env`:
+
+```bash
+docker compose run --rm --build test python tests/ksef_sandbox.py
+```
+
+Do środowiska testowego nie wolno wysyłać prawdziwych danych.
+
+## Testy
+
+```bash
+docker compose run --rm --build test
+```
 
 ## Migracje
 
 Pliki SQL z `db/migrations` nakładają się po kolei przy `docker compose up`, każdy tylko raz.
-Zmiana schematu to nowy plik z kolejnym numerem, np. `002_nazwa.sql`. Nałożonych plików nie edytujemy.
+Zmiana schematu to nowy plik z kolejnym numerem. Nałożonych plików nie edytujemy.
 
 ## Etapy
 
 - [x] 1. Fundament: struktura projektu, Docker, PostgreSQL
-- [ ] 2. Integracja: n8n i Gmail, pobieranie faktur
-- [ ] 3. Przetwarzanie: odczyt PDF i ekstrakcja danych
+- [x] 2. Integracja: pobieranie faktur zakupowych z KSeF
+- [x] 3. Przetwarzanie: odczyt danych z XML faktury
 - [ ] 4. Walidacja: poprawność danych i duplikaty
-- [ ] 5. Automatyzacja: jeden workflow
+- [ ] 5. Automatyzacja: cykliczny workflow w n8n
 - [ ] 6. UX/UI: panel zarządzania fakturami
 - [ ] 7. Raportowanie: statystyki, wydatki, terminy płatności
 - [ ] 8. Testy całego procesu na przykładowych fakturach
-- [ ] 9. Publikacja: GitHub, README, demonstracja
+- [ ] 9. Publikacja: README i demonstracja
