@@ -208,3 +208,17 @@ def test_reports_problems(ksef, client, monkeypatch):
     monkeypatch.setenv("KSEF_TOKEN", "")
     assert client.post("/sync").status_code == 503
     assert client.get("/invoices/999999").status_code == 404
+
+
+def test_panel_and_status_change(ksef, client):
+    assert client.get("/status").json() == {"environment": "test", "nip": BUYER, "last_sync": None}
+    ksef.add(1)
+    client.post("/sync")
+    assert client.get("/status").json()["last_sync"]
+    path = f"/invoices/{client.get('/invoices').json()[0]['id']}"
+    for status in ("approved", "needs_review"):
+        assert client.put(f"{path}/status", json={"status": status}).status_code == 204
+        assert client.get(path).json()["status"] == status
+    assert client.put(f"{path}/status", json={"status": "inny"}).status_code == 422
+    assert client.put("/invoices/999999/status", json={"status": "approved"}).status_code == 404
+    assert "InvoiceFlow" in client.get("/").text

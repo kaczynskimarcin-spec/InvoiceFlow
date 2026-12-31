@@ -1,9 +1,13 @@
 import os
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
+from pydantic import BaseModel
 
 from .ksef import BASE_URLS, KsefClient, KsefError
 from .sync import SyncConflict, SyncResult, synchronize
@@ -26,6 +30,18 @@ def health():
     with connect() as connection:
         connection.execute("SELECT 1")
     return {"status": "ok"}
+
+
+@app.get("/status")
+def status():
+    """Połączenie z KSeF widoczne w panelu."""
+    with connect() as connection:
+        last = connection.execute("SELECT finished_at FROM ksef_sync").fetchone()
+    return {
+        "environment": os.environ.get("KSEF_ENV") or "test",
+        "nip": os.environ.get("KSEF_NIP") or None,
+        "last_sync": last["finished_at"] if last else None,
+    }
 
 
 @app.post("/sync")
@@ -80,3 +96,21 @@ def get_invoice_xml(invoice_id: int):
     if invoice is None:
         raise HTTPException(404, "Nie ma takiej faktury")
     return Response(invoice["xml"], media_type="application/xml")
+
+
+class StatusChange(BaseModel):
+    status: Literal["needs_review", "approved"]
+
+
+@app.put("/invoices/{invoice_id}/status", status_code=204)
+def change_status(invoice_id: int, change: StatusChange) -> None:
+    with connect() as connection:
+        updated = connection.execute(
+            "UPDATE invoices SET status = %s WHERE id = %s", (change.status, invoice_id)
+        ).rowcount
+    if not updated:
+        raise HTTPException(404, "Nie ma takiej faktury")
+
+
+# Na końcu, bo obsługuje wszystkie pozostałe adresy
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

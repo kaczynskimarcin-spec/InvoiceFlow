@@ -9,8 +9,9 @@ Wymagany jest Docker z Compose.
 ```bash
 cp .env.example .env    # ustaw POSTGRES_PASSWORD, KSEF_NIP i KSEF_TOKEN
 docker compose up -d --build
-curl -X POST http://localhost:8010/sync
 ```
+
+Panel: http://localhost:8010. Przycisk „Pobierz z KSeF” ściąga nowe faktury, a każdą można przejrzeć, zatwierdzić albo oznaczyć do sprawdzenia.
 
 | Adres | Działanie |
 | --- | --- |
@@ -18,6 +19,8 @@ curl -X POST http://localhost:8010/sync
 | `GET /invoices` | lista faktur |
 | `GET /invoices/{id}` | faktura z pozycjami |
 | `GET /invoices/{id}/xml` | oryginalny XML z KSeF |
+| `PUT /invoices/{id}/status` | zmiana statusu: `approved` albo `needs_review` |
+| `GET /status` | firma, środowisko i ostatnia synchronizacja |
 
 Dokumentacja API: http://localhost:8010/docs. Usługa i baza są dostępne tylko z tego komputera.
 
@@ -58,7 +61,7 @@ Zmiana schematu to nowy plik z kolejnym numerem. Nałożonych plików nie edytuj
 - [x] 3. Przetwarzanie: odczyt danych z XML faktury
 - [ ] 4. Walidacja: poprawność danych i duplikaty
 - [ ] 5. Automatyzacja: cykliczny workflow w n8n
-- [ ] 6. UX/UI: panel zarządzania fakturami
+- [x] 6. UX/UI: panel zarządzania fakturami
 - [ ] 7. Raportowanie: statystyki, wydatki, terminy płatności
 - [ ] 8. Testy całego procesu na przykładowych fakturach
 - [ ] 9. Publikacja: README i demonstracja
