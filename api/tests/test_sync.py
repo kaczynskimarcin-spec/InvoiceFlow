@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import app.main as main
@@ -14,7 +15,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
-from samples import CONSULTING, fa3
+from samples import fa3
 
 TEST_DB = "invoiceflow_test"
 SELLER, BUYER = "1111111111", "2222222222"
@@ -46,8 +47,10 @@ class FakeKsef:
         self.download_limit = None
         self.hwm = datetime.now(UTC)
 
-    def add(self, number: int, xml: bytes | None = None, form="FA (3)"):
-        xml = xml or fa3(SELLER, BUYER, f"FV/{number}", CONSULTING)
+    def add(self, number: int, xml: bytes | None = None, form="FA (3)", **changes):
+        items = [("Usługi doradcze", "godz.", str(number), "100.00"), ("Licencja", "szt.", "1", "50.00")]
+        xml = xml or fa3(SELLER, BUYER, f"FV/{number}", items, currency=changes.get("currency", "PLN"))
+        net = Decimal(100 * number + 50)
         self.invoices.append(
             {
                 "ksefNumber": f"{SELLER}-20261230-{number:012X}-AA",
@@ -56,11 +59,13 @@ class FakeKsef:
                 "permanentStorageDate": (self.hwm - timedelta(hours=1)).isoformat(),
                 "seller": {"nip": SELLER, "name": "Żółta Łódź"},
                 "buyer": {"identifier": {"type": "Nip", "value": BUYER}, "name": "Firma"},
-                "netAmount": 2001.10, "vatAmount": 460.25, "grossAmount": 2461.35, "currency": "PLN",
+                "netAmount": float(net), "vatAmount": float(net * Decimal("0.23")),
+                "grossAmount": float(net * Decimal("1.23")), "currency": "PLN",
                 "invoiceType": "Vat", "formCode": {"systemCode": form, "schemaVersion": "1-0E", "value": "FA"},
                 "invoiceHash": base64.b64encode(hashlib.sha256(xml).digest()).decode(),
                 "xml": xml,
             }
+            | changes
         )  # fmt: skip
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -153,8 +158,8 @@ def test_downloads_only_new_invoices(ksef, client):
     assert len(invoices) == 5
     invoice = client.get(f"/invoices/{invoices[-1]['id']}").json()
     assert (invoice["status"], invoice["invoice_number"], invoice["seller_name"]) == ("new", "FV/1", "Żółta Łódź")
-    assert (invoice["net_amount"], invoice["gross_amount"]) == (2001.10, 2461.35)
-    assert [item["description"] for item in invoice["items"]] == ["Usługi doradcze", "Licencja na oprogramowanie"]
+    assert (invoice["net_amount"], invoice["gross_amount"]) == (150, 184.5)
+    assert [item["description"] for item in invoice["items"]] == ["Usługi doradcze", "Licencja"]
     assert client.get(f"/invoices/{invoice['id']}/xml").content == ksef.invoices[0]["xml"]
 
     # Kolejna synchronizacja zaczyna tam, gdzie skończyła poprzednia
@@ -188,7 +193,7 @@ def test_unknown_schema_goes_to_review(ksef, client):
     ksef.add(1, xml=b"<Invoice/>", form="PEF (3)")
     assert client.post("/sync").json()["fetched"] == 1
     invoice = client.get("/invoices").json()[0]
-    assert (invoice["status"], invoice["gross_amount"]) == ("needs_review", 2461.35)
+    assert (invoice["status"], invoice["gross_amount"]) == ("needs_review", 184.5)
 
 
 def test_reports_problems(ksef, client, monkeypatch):
@@ -222,3 +227,65 @@ def test_panel_and_status_change(ksef, client):
     assert client.put(f"{path}/status", json={"status": "inny"}).status_code == 422
     assert client.put("/invoices/999999/status", json={"status": "approved"}).status_code == 404
     assert "InvoiceFlow" in client.get("/").text
+
+
+def by_number(client):
+    return {invoice["invoice_number"]: invoice for invoice in client.get("/invoices").json()}
+
+
+def test_flags_wrong_totals_and_dates(ksef, client):
+    ksef.add(1)
+    ksef.add(2, grossAmount=999.99)
+    ksef.add(3, netAmount=400.00, grossAmount=480.50)
+    ksef.add(4, issueDate="2099-01-01")
+    ksef.add(5, seller={"nip": "1111111112", "name": "X"})
+    ksef.add(6, invoiceType="Roz", grossAmount=1)
+    client.post("/sync")
+    found = {n: (i["status"], [issue["code"] for issue in i["issues"]]) for n, i in by_number(client).items()}
+    assert found == {
+        "FV/1": ("new", []),
+        "FV/2": ("needs_review", ["total"]),
+        "FV/3": ("needs_review", ["items"]),
+        "FV/4": ("needs_review", ["due_date"]),
+        "FV/5": ("needs_review", ["nip"]),
+        "FV/6": ("new", []),
+    }
+    assert "307,50 PLN, a na fakturze jest 999,99 PLN" in by_number(client)["FV/2"]["issues"][0]["message"]
+
+
+def test_flags_later_duplicate_only(ksef, client):
+    ksef.add(1)
+    ksef.add(2, invoiceNumber="fv 01")  # ten sam numer w innym zapisie
+    ksef.add(3)
+    same = ksef.invoices[2]
+    ksef.add(3, ksefNumber=f"{SELLER}-20261230-0000000000FF-AA", invoiceNumber="A/77")  # ta sama treść, inny numer
+    ksef.add(4, invoiceNumber="FV/1", issueDate="2025-12-30")  # numeracja z poprzedniego roku
+    ksef.add(5, invoiceNumber="FV/1", invoiceType="Kor")
+    client.post("/sync")
+    invoices = client.get("/invoices").json()
+    duplicates = {i["invoice_number"]: i["issues"][0]["invoice_id"] for i in invoices if i["issues"]}
+    first = next(i for i in invoices if i["ksef_number"] == ksef.invoices[0]["ksefNumber"])
+    third = next(i for i in invoices if i["ksef_number"] == same["ksefNumber"])
+    assert duplicates == {"fv 01": first["id"], "A/77": third["id"]}
+
+
+def test_existing_invoices_are_checked_without_undoing_decisions(ksef, client):
+    ksef.add(1, grossAmount=1)
+    ksef.add(2, grossAmount=2)
+    client.post("/sync")
+    with psycopg.connect() as connection:
+        connection.execute("UPDATE invoices SET checked_at = NULL, issues = '[]', status = 'new'")
+        connection.execute("UPDATE invoices SET status = 'approved' WHERE invoice_number = 'FV/2'")
+    client.post("/sync")
+    invoices = by_number(client)
+    assert [invoices[n]["status"] for n in ("FV/1", "FV/2")] == ["needs_review", "approved"]
+    assert all(len(invoice["issues"]) == 1 for invoice in invoices.values())
+
+
+def test_foreign_currency_uses_vat_from_invoice(ksef, client):
+    ksef.add(1, currency="EUR", vatAmount=146.63)  # metadane podają VAT w PLN
+    ksef.add(2, xml=b"<Invoice/>", form="PEF (3)", currency="EUR")
+    client.post("/sync")
+    invoices = by_number(client)
+    assert (invoices["FV/1"]["vat_amount"], invoices["FV/1"]["issues"]) == (34.5, [])
+    assert invoices["FV/2"]["vat_amount"] is None

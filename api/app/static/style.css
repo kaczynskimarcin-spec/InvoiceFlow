@@ -121,6 +121,14 @@ main { padding: 0 24px 24px; }
 .fields dt { color: var(--muted); }
 .fields dd { overflow-wrap: anywhere; }
 .fields .icon { color: #17a35d; }
+.fields .wrong { background: var(--warn-soft); }
+.fields .wrong .icon { color: var(--warn); }
+.issues { display: flex; gap: 12px; margin-bottom: 16px; padding: 14px 18px; border-radius: 12px; background: var(--warn-soft); }
+.issues > .icon { margin-top: 1px; color: var(--warn); }
+.issues h2 { font-size: 14px; color: var(--warn); }
+.issues ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.issues a { font-weight: 600; text-decoration: underline; }
+.list small.issue { margin-top: 4px; color: var(--warn); }
 .file { display: flex; align-items: center; gap: 11px; margin: 16px 0 26px; font-size: 13px; }
 .file span { min-width: 0; overflow-wrap: anywhere; }
 .file .tile { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 8px; background: var(--soft); }

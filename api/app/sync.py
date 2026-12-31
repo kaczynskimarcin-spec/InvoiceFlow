@@ -13,6 +13,7 @@ import psycopg
 
 from .fa import Details, UnsupportedInvoice, parse
 from .ksef import KsefClient, KsefError, RateLimited
+from .validation import check_new_invoices
 
 FIRST_SYNC = timedelta(days=30)
 WINDOW = timedelta(days=90)
@@ -45,6 +46,7 @@ def synchronize(
     try:
         start = _start(connection, environment, nip, sync_from)
         result = SyncResult()
+        check_new_invoices(connection)
         try:
             client.login(nip, token)
             while True:
@@ -113,6 +115,7 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
         details = parse(xml)
     except UnsupportedInvoice as error:
         status, note, details = "needs_review", f"Nie odczytano szczegółów: {error}", Details()
+        details.vat_amount = metadata["vatAmount"] if metadata["currency"] == "PLN" else None
 
     row = {
         "status": status,
@@ -135,7 +138,7 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
         "buyer_address": details.buyer_address,
         "currency": metadata["currency"],
         "net_amount": metadata["netAmount"],
-        "vat_amount": metadata["vatAmount"],
+        "vat_amount": details.vat_amount,
         "gross_amount": metadata["grossAmount"],
     }
     with connection.transaction():
@@ -152,4 +155,5 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 [(invoice_id, position, *astuple(item)) for position, item in enumerate(details.items, start=1)],
             )
+        check_new_invoices(connection)
     return True

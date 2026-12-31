@@ -1,7 +1,8 @@
 """Zakłada w środowisku TESTOWYM KSeF fikcyjną firmę i wystawia jej faktury.
 
 Uruchomienie: docker compose run --rm test python tests/ksef_sandbox.py
-Wypisuje wartości KSEF_NIP i KSEF_TOKEN do pliku .env.
+Wypisuje wartości KSEF_NIP i KSEF_TOKEN do pliku .env. Z numerem NIP jako argumentem
+nie zakłada firmy, tylko wystawia kolejne faktury już istniejącej.
 """
 
 import base64
@@ -127,10 +128,14 @@ def send(client: KsefClient, documents: list[bytes]) -> list[str]:
 
 
 def main() -> None:
-    seller, buyer = random_nip(), random_nip()
-    with KsefClient("test") as client:
-        login_as_company(client, buyer)
-        token = create_token(client)
+    seller, token = random_nip(), None
+    if len(sys.argv) > 1:
+        buyer = sys.argv[1]
+    else:
+        buyer = random_nip()
+        with KsefClient("test") as client:
+            login_as_company(client, buyer)
+            token = create_token(client)
     with KsefClient("test") as client:
         login_as_company(client, seller)
         month = f"{datetime.now():%m/%Y}"
@@ -140,10 +145,15 @@ def main() -> None:
                 fa3(seller, buyer, f"FV/1/{month}", CONSULTING),
                 fa3(seller, buyer, f"FV/2/{month}", [("Hosting i domena", "mies.", "12", "49.99")], due_in_days=3),
                 fa3(seller, buyer, f"FV/3/{month}", [("Szkolenie zespołu", "szt.", "1", "2400.00")], paid=True),
+                fa3(seller, buyer, f"FV/4/{month}", [("Audyt bezpieczeństwa", "szt.", "1", "300.00")], currency="EUR"),
+                # Celowe błędy dla walidacji: inny zapis numeru FV/1 i zawyżona suma
+                fa3(seller, buyer, f"FV-01-{datetime.now():%m-%Y}", CONSULTING),
+                fa3(seller, buyer, f"FV/5/{month}", [("Serwis drukarek", "szt.", "2", "120.00")], gross_error="100"),
             ],
         )
     print("Wystawiono:", ", ".join(numbers), file=sys.stderr)
-    print(f"KSEF_ENV=test\nKSEF_NIP={buyer}\nKSEF_TOKEN={token}")
+    if token:
+        print(f"KSEF_ENV=test\nKSEF_NIP={buyer}\nKSEF_TOKEN={token}")
 
 
 if __name__ == "__main__":

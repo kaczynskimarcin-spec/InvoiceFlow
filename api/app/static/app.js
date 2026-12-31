@@ -7,6 +7,9 @@ const TYPES = {
   Vat: "Faktura VAT", Kor: "Faktura korygująca", Zal: "Faktura zaliczkowa", Roz: "Faktura rozliczeniowa",
   Upr: "Faktura uproszczona", KorZal: "Korekta faktury zaliczkowej", KorRoz: "Korekta faktury rozliczeniowej",
 };
+const ISSUES = {
+  nip: "Błędny NIP", due_date: "Błędny termin", total: "Niezgodna suma", items: "Niezgodne pozycje", duplicate: "Możliwy duplikat",
+};
 const ENVIRONMENTS = { test: "środowisko testowe", demo: "środowisko demo", prod: "produkcja" };
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +43,7 @@ function icon(name) {
 }
 
 const number = (value, options) => value == null ? "" : new Intl.NumberFormat("pl-PL", { useGrouping: "always", ...options }).format(value);
+const amount = (value, currency) => value == null ? null : `${money(value)} ${currency}`;
 const money = (value) => number(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const price = (value) => number(value, { minimumFractionDigits: 2, maximumFractionDigits: 8 });
 const quantity = (value) => number(value, { maximumFractionDigits: 6 });
@@ -189,7 +193,8 @@ function table(rows) {
       h("td", {}, invoice.paid ? h("span", { class: "badge paid" }, "Zapłacona")
         : h("span", { class: isLate(invoice) ? "late" : "" }, day(invoice.due_date) ?? "Nie podano", isLate(invoice) && " (po terminie)")),
       h("td", { class: "num" }, h("b", {}, money(invoice.gross_amount)), ` ${invoice.currency}`),
-      h("td", {}, badge(invoice)),
+      h("td", {}, badge(invoice), invoice.issues.length > 0 &&
+        h("small", { class: "issue" }, invoice.issues.map((issue) => ISSUES[issue.code]).join(", "))),
     ))),
   );
 }
@@ -199,13 +204,15 @@ function table(rows) {
 function stages(invoice) {
   const approved = invoice.status === "approved";
   const flagged = invoice.status === "needs_review";
+  const count = invoice.issues.length;
+  const found = count ? `${count} ${plural(count, "uwaga", "uwagi", "uwag")}` : null;
   return [
     { name: "Pobranie", long: "Pobrano z KSeF", icon: "download", state: "done", note: moment(invoice.created_at) },
     invoice.processing_note
       ? { name: "Odczyt", long: "Odczyt danych", icon: "read", state: "warn", note: invoice.processing_note }
       : { name: "Odczyt", long: "Odczytano dane", icon: "read", state: "done", note: "Zakończono" },
     { name: "Weryfikacja", long: "Weryfikacja", icon: "eye", state: approved ? "done" : flagged ? "warn" : "now",
-      note: approved ? "Zakończono" : flagged ? "Wymaga sprawdzenia" : "Czeka na decyzję" },
+      note: approved ? (found ? `Zakończono, ${found}` : "Zakończono") : found ?? (flagged ? "Wymaga sprawdzenia" : "Bez uwag, czeka na decyzję") },
     { name: "Zatwierdzenie", long: "Zatwierdzenie", icon: "check", state: approved ? "done" : "", note: approved ? "Zatwierdzona" : "Oczekuje" },
   ];
 }
@@ -238,7 +245,7 @@ function paper(invoice) {
       : h("p", { class: "muted" }, "Faktura nie zawiera odczytanych pozycji."),
     h("div", { class: "totals" },
       h("div", {}, "Netto", mark("net", `${money(invoice.net_amount)} ${invoice.currency}`)),
-      h("div", {}, "VAT", mark("vat", `${money(invoice.vat_amount)} ${invoice.currency}`)),
+      h("div", {}, "VAT", mark("vat", amount(invoice.vat_amount, invoice.currency) ?? "Nie podano")),
       h("div", { class: "sum" }, "Razem brutto", mark("gross", `${money(invoice.gross_amount)} ${invoice.currency}`))),
     invoice.bank_account && h("p", {}, "Rachunek: ", mark("account", account(invoice.bank_account))),
     invoice.paid && h("p", {}, h("span", { class: "badge paid" }, "Zapłacona")),
@@ -277,18 +284,25 @@ function fields(invoice) {
     ["seller_address", "Adres", invoice.seller_address],
     ["account", "Rachunek", account(invoice.bank_account)],
     ["net", "Netto", `${money(invoice.net_amount)} ${invoice.currency}`],
-    ["vat", "VAT", `${money(invoice.vat_amount)} ${invoice.currency}`],
+    ["vat", "VAT", amount(invoice.vat_amount, invoice.currency)],
     ["gross", "Brutto", h("b", {}, `${money(invoice.gross_amount)} ${invoice.currency}`)],
   ];
+  const wrong = new Set(invoice.issues.flatMap((issue) => issue.fields));
   return h("section", { class: "card" }, h("h2", {}, "Odczytane dane"),
     h("dl", { class: "fields" }, rows.map(([field, label, value]) =>
-      h("div", { onmouseenter: () => highlight(field, true), onmouseleave: () => highlight(field, false) },
-        h("dt", {}, label), value ? h("dd", {}, value) : h("dd", { class: "muted" }, "Nie podano"), value && icon("check")))));
+      h("div", { class: wrong.has(field) ? "wrong" : null, onmouseenter: () => highlight(field, true), onmouseleave: () => highlight(field, false) },
+        h("dt", {}, label), value ? h("dd", {}, value) : h("dd", { class: "muted" }, "Nie podano"), value && icon(wrong.has(field) ? "alert" : "check")))));
+}
+
+function issues(invoice) {
+  return h("section", { class: "issues" }, icon("alert"), h("div", {}, h("h2", {}, "Uwagi z walidacji"),
+    h("ul", {}, invoice.issues.map((issue) => h("li", {}, issue.message,
+      issue.invoice_id && [" ", h("a", { href: `#/faktura/${issue.invoice_id}` }, "Zobacz tamtą fakturę")])))));
 }
 
 function side(invoice, steps) {
   const progress = steps.filter((step) => step.state === "done").length * 25;
-  const approve = h("button", { class: "btn primary", onclick: () => changeStatus(invoice.id, "approved", "Faktura zatwierdzona.") }, icon("check"), "Zatwierdź");
+  const approve = h("button", { class: "btn primary", onclick: () => changeStatus(invoice.id, "approved", "Faktura zatwierdzona.") }, icon("check"), invoice.issues.length ? "Zatwierdź mimo uwag" : "Zatwierdź");
   const review = h("button", { class: "btn", onclick: () => changeStatus(invoice.id, "needs_review", "Faktura oznaczona do sprawdzenia.") },
     invoice.status === "approved" ? "Cofnij do sprawdzenia" : "Do sprawdzenia");
   return h("aside", { class: "card side" }, h("h2", {}, "Dokument"),
@@ -309,6 +323,7 @@ function renderInvoice(invoice, animate) {
   $("view").replaceChildren(
     h("ol", { class: "steps", "aria-label": "Etapy obiegu" }, steps.map((step) =>
       h("li", { class: step.state, "aria-current": step.state === "now" ? "step" : null }, h("span", { class: "dot" }, icon(step.icon)), h("span", {}, step.name)))),
+    ...(invoice.issues.length ? [issues(invoice)] : []),
     h("div", { class: "detail" }, preview(invoice, animate), fields(invoice), side(invoice, steps)),
     h("section", { class: "banner" }, icon("shield"),
       h("div", {}, h("h2", {}, "Dane prosto z KSeF"),

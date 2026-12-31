@@ -33,9 +33,18 @@ Synchronizacja jest przyrostowa i wznawia się po przerwaniu lub wyczerpaniu lim
 Nowa faktura pojawia się po kilku minutach, bo pobierany jest tylko zakres, który KSeF oznaczył jako kompletny.
 Ministerstwo zaleca odstęp co najmniej 15 minut między cyklicznymi synchronizacjami.
 
+### Walidacja
+
+Każda pobrana faktura jest sprawdzana, a ta z uwagami trafia do statusu „Do sprawdzenia”:
+
+- netto i VAT nie sumują się do brutto albo pozycje nie zgadzają się z sumą (tylko zwykłe faktury VAT, bo zaliczki, rozliczenia i korekty sumują się inaczej),
+- termin płatności wypada przed datą wystawienia,
+- NIP sprzedawcy ma błędną sumę kontrolną,
+- możliwy duplikat: ten sam numer w innym zapisie albo ta sama data, kwota i pozycje. Identyczne numery odrzuca już sam KSeF.
+
 ### Bez własnej firmy
 
-Skrypt zakłada w publicznym środowisku testowym KSeF fikcyjną firmę, wystawia jej trzy faktury i wypisuje wartości do `.env`:
+Skrypt zakłada w publicznym środowisku testowym KSeF fikcyjną firmę, wystawia jej sześć faktur (dwie z celowymi błędami) i wypisuje wartości do `.env`:
 
 ```bash
 docker compose run --rm --build test python tests/ksef_sandbox.py
@@ -59,7 +68,7 @@ Zmiana schematu to nowy plik z kolejnym numerem. Nałożonych plików nie edytuj
 - [x] 1. Fundament: struktura projektu, Docker, PostgreSQL
 - [x] 2. Integracja: pobieranie faktur zakupowych z KSeF
 - [x] 3. Przetwarzanie: odczyt danych z XML faktury
-- [ ] 4. Walidacja: poprawność danych i duplikaty
+- [x] 4. Walidacja: poprawność danych i duplikaty
 - [ ] 5. Automatyzacja: cykliczny workflow w n8n
 - [x] 6. UX/UI: panel zarządzania fakturami
 - [ ] 7. Raportowanie: statystyki, wydatki, terminy płatności

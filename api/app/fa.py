@@ -1,7 +1,7 @@
 """Odczyt faktury ustrukturyzowanej FA(2) i FA(3).
 
-Kwoty nagłówka, numer i strony pochodzą z metadanych KSeF. Z XML bierzemy to,
-czego w metadanych nie ma: adresy, płatność i pozycje.
+Netto, brutto, numer i strony pochodzą z metadanych KSeF. Z XML bierzemy to,
+czego w metadanych nie ma: adresy, płatność, pozycje i VAT w walucie faktury.
 """
 
 from dataclasses import dataclass, field
@@ -31,6 +31,7 @@ class Item:
 
 @dataclass
 class Details:
+    vat_amount: Decimal | None = None
     seller_address: str | None = None
     buyer_address: str | None = None
     due_date: date | None = None
@@ -85,6 +86,7 @@ def parse(xml: bytes) -> Details:
         if node.text
     ]
     return Details(
+        vat_amount=sum((_decimal(invoice, f"P_14_{rate}") or Decimal(0) for rate in range(1, 6)), Decimal(0)),
         seller_address=_address(root, "Podmiot1"),
         buyer_address=_address(root, "Podmiot2"),
         due_date=min(due_dates, default=None),  # przy ratach liczy się najbliższa

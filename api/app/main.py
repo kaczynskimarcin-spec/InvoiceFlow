@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from .ksef import BASE_URLS, KsefClient, KsefError
 from .sync import SyncConflict, SyncResult, synchronize
 
-INVOICE_COLUMNS = """id, status, processing_note, ksef_number, permanent_storage_date, form_code,
+INVOICE_COLUMNS = """id, status, processing_note, issues, ksef_number, permanent_storage_date, form_code,
     invoice_type, invoice_number, issue_date, due_date, paid, bank_account,
     seller_nip, seller_name, seller_address, buyer_id, buyer_name, buyer_address,
     currency, net_amount, vat_amount, gross_amount, created_at"""
