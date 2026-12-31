@@ -1,4 +1,6 @@
 import os
+import threading
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -10,19 +12,37 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 from .ksef import BASE_URLS, KsefClient, KsefError
-from .sync import SyncConflict, SyncResult, synchronize
+from .sync import SyncConflict, SyncResult, SyncRunning, synchronize
+from .watcher import watch
 
 INVOICE_COLUMNS = """id, status, processing_note, issues, ksef_number, permanent_storage_date, form_code,
     invoice_type, invoice_number, issue_date, due_date, paid, bank_account,
     seller_nip, seller_name, seller_address, buyer_id, buyer_name, buyer_address,
     currency, net_amount, vat_amount, gross_amount, created_at"""
 
-app = FastAPI(title="InvoiceFlow")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    stop = threading.Event()
+    if os.environ.get("KSEF_NIP") and os.environ.get("KSEF_TOKEN"):
+        threading.Thread(target=watch, args=(stop, last_sync, sync), daemon=True).start()
+    yield
+    stop.set()
+
+
+app = FastAPI(title="InvoiceFlow", lifespan=lifespan)
+app.state.sync_error = None
 
 
 def connect(**options) -> psycopg.Connection:
     # Adres i dane logowania pochodzą ze zmiennych PGHOST, PGUSER itd.
     return psycopg.connect(row_factory=dict_row, **options)
+
+
+def last_sync() -> datetime | None:
+    with connect() as connection:
+        row = connection.execute("SELECT finished_at FROM ksef_sync").fetchone()
+    return row["finished_at"] if row else None
 
 
 @app.get("/health")
@@ -36,17 +56,34 @@ def health():
 def status():
     """Połączenie z KSeF widoczne w panelu."""
     with connect() as connection:
-        last = connection.execute("SELECT finished_at FROM ksef_sync").fetchone()
+        newest = connection.execute("SELECT max(id) AS id FROM invoices").fetchone()["id"]
     return {
         "environment": os.environ.get("KSEF_ENV") or "test",
         "nip": os.environ.get("KSEF_NIP") or None,
-        "last_sync": last["finished_at"] if last else None,
+        "last_sync": last_sync(),
+        "sync_error": app.state.sync_error,
+        "newest_invoice": newest,
     }
 
 
 @app.post("/sync")
 def sync() -> SyncResult:
-    """Pobiera nowe faktury zakupowe z KSeF."""
+    """Pobiera nowe faktury zakupowe z KSeF. Usługa robi to też sama co 15 minut."""
+    try:
+        result = _sync()
+    except SyncRunning as error:
+        raise HTTPException(409, str(error)) from error
+    except SyncConflict as error:
+        app.state.sync_error = str(error)
+        raise HTTPException(409, str(error)) from error
+    except KsefError as error:
+        app.state.sync_error = str(error)
+        raise HTTPException(502, str(error)) from error
+    app.state.sync_error = None
+    return result
+
+
+def _sync() -> SyncResult:
     environment = os.environ.get("KSEF_ENV") or "test"
     nip, token = os.environ.get("KSEF_NIP"), os.environ.get("KSEF_TOKEN")
     if environment not in BASE_URLS:
@@ -55,13 +92,8 @@ def sync() -> SyncResult:
         raise HTTPException(503, "Uzupełnij KSEF_NIP i KSEF_TOKEN w pliku .env")
     first_day = os.environ.get("KSEF_SYNC_FROM")
     sync_from = datetime.fromisoformat(first_day).replace(tzinfo=UTC) if first_day else None
-    try:
-        with connect(autocommit=True) as connection, KsefClient(environment) as client:
-            return synchronize(connection, client, environment, nip, token, sync_from)
-    except SyncConflict as error:
-        raise HTTPException(409, str(error)) from error
-    except KsefError as error:
-        raise HTTPException(502, str(error)) from error
+    with connect(autocommit=True) as connection, KsefClient(environment) as client:
+        return synchronize(connection, client, environment, nip, token, sync_from)
 
 
 @app.get("/invoices")

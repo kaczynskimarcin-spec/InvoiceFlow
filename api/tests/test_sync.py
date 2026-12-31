@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -138,6 +139,7 @@ def ksef(database, monkeypatch):
     fake = FakeKsef()
     for name, value in {"KSEF_ENV": "test", "KSEF_NIP": BUYER, "KSEF_TOKEN": "sekret", "KSEF_SYNC_FROM": ""}.items():
         monkeypatch.setenv(name, value)
+    main.app.state.sync_error = None
     monkeypatch.setattr(
         main, "KsefClient", lambda env: KsefClient(env, transport=httpx.MockTransport(fake), sleep=lambda _: None)
     )
@@ -207,6 +209,7 @@ def test_reports_problems(ksef, client, monkeypatch):
     response = client.post("/sync")
     assert response.status_code == 502
     assert "Zły token" in response.json()["detail"]
+    assert "Zły token" in client.get("/status").json()["sync_error"]
 
     monkeypatch.setenv("KSEF_NIP", "3333333333")
     assert client.post("/sync").status_code == 409
@@ -216,10 +219,13 @@ def test_reports_problems(ksef, client, monkeypatch):
 
 
 def test_panel_and_status_change(ksef, client):
-    assert client.get("/status").json() == {"environment": "test", "nip": BUYER, "last_sync": None}
+    assert client.get("/status").json() == {
+        "environment": "test", "nip": BUYER, "last_sync": None, "sync_error": None, "newest_invoice": None,
+    }  # fmt: skip
     ksef.add(1)
     client.post("/sync")
-    assert client.get("/status").json()["last_sync"]
+    current = client.get("/status").json()
+    assert current["last_sync"] and current["newest_invoice"] == client.get("/invoices").json()[0]["id"]
     path = f"/invoices/{client.get('/invoices').json()[0]['id']}"
     for status in ("approved", "needs_review"):
         assert client.put(f"{path}/status", json={"status": status}).status_code == 204
@@ -289,3 +295,13 @@ def test_foreign_currency_uses_vat_from_invoice(ksef, client):
     invoices = by_number(client)
     assert (invoices["FV/1"]["vat_amount"], invoices["FV/1"]["issues"]) == (34.5, [])
     assert invoices["FV/2"]["vat_amount"] is None
+
+
+def test_new_invoice_arrives_without_a_click(ksef):
+    ksef.add(1, grossAmount=1)
+    with TestClient(main.app) as running:  # z uruchomioną usługą, bez wywołania /sync
+        for _ in range(100):
+            if invoices := running.get("/invoices").json():
+                break
+            time.sleep(0.05)
+    assert [(i["invoice_number"], i["status"]) for i in invoices] == [("FV/1", "needs_review")]

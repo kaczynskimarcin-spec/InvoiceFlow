@@ -25,6 +25,10 @@ class SyncConflict(Exception):
     pass
 
 
+class SyncRunning(SyncConflict):
+    pass
+
+
 @dataclass
 class SyncResult:
     fetched: int = 0
@@ -42,7 +46,7 @@ def synchronize(
 ) -> SyncResult:
     """Wymaga połączenia w trybie autocommit."""
     if not connection.execute("SELECT pg_try_advisory_lock(%s) AS locked", (LOCK_ID,)).fetchone()["locked"]:
-        raise SyncConflict("Synchronizacja już trwa")
+        raise SyncRunning("Synchronizacja już trwa")
     try:
         start = _start(connection, environment, nip, sync_from)
         result = SyncResult()

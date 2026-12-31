@@ -122,6 +122,33 @@ async function changeStatus(id, status, message) {
   }
 }
 
+// Usługa sama sprawdza KSeF, więc otwarty panel dopytuje ją o nowe rekordy
+async function checkForNew() {
+  if (document.hidden) return;
+  try {
+    const current = await api("status");
+    if (current.newest_invoice === connection.newest_invoice) {
+      if (current.sync_error !== connection.sync_error) { connection = current; company(); }
+      return;
+    }
+    const known = new Set(invoices.map((invoice) => invoice.id));
+    await refresh();
+    const added = invoices.filter((invoice) => !known.has(invoice.id));
+    const section = location.hash.replace(/^#\//, "").split("/")[0];
+    if (section === "faktura") {
+      navigation(null); // otwartej faktury nie przerysowujemy
+    } else {
+      const searching = document.activeElement?.type === "search";
+      await render();
+      if (searching) document.querySelector(".search input").focus();
+    }
+    if (added.length) {
+      toast(added.length === 1 ? `Nowa faktura ${added[0].invoice_number}, ${added[0].seller_name ?? added[0].seller_nip}`
+        : `${added.length} ${plural(added.length, "nowa faktura", "nowe faktury", "nowych faktur")} z KSeF.`);
+    }
+  } catch { /* chwilowy brak połączenia, spróbujemy przy następnym sprawdzeniu */ }
+}
+
 // --- wspólne części ---
 
 function navigation(filter) {
@@ -133,9 +160,14 @@ function navigation(filter) {
     ...Object.entries(STATUSES).map(([key, item]) =>
       link(key, item.nav, item.icon, invoices.filter((invoice) => invoice.status === key).length)),
   );
+  company();
+}
+
+function company() {
   $("company").replaceChildren(
     h("span", { class: "avatar", "aria-hidden": "true" }, "NIP"),
-    h("span", {}, h("b", {}, connection.nip ?? "Brak NIP"), h("span", { class: "muted" }, `KSeF, ${ENVIRONMENTS[connection.environment] ?? connection.environment}`)),
+    h("span", {}, h("b", {}, connection.nip ?? "Brak NIP"), h("span", { class: "muted" }, `KSeF, ${ENVIRONMENTS[connection.environment] ?? connection.environment}`),
+      connection.sync_error && h("span", { class: "late", title: connection.sync_error }, "Błąd synchronizacji")),
   );
 }
 
@@ -144,7 +176,7 @@ function topbar(title, back) {
   $("topbar").replaceChildren(
     ...(back ? [h("a", { class: "icon-btn", href: "#/", "aria-label": "Wróć do listy" }, icon("back"))] : []),
     h("h1", {}, title), h("span", { class: "spacer" }),
-    h("button", { class: "btn primary", onclick: sync }, icon("sync"), "Pobierz z KSeF"),
+    h("button", { class: "btn primary", onclick: sync }, icon("sync"), "Sprawdź teraz"),
   );
 }
 
@@ -176,7 +208,7 @@ function renderList(filter) {
 
 function empty(filter) {
   const [title, text] = !invoices.length
-    ? ["Nie ma jeszcze faktur", "Użyj przycisku „Pobierz z KSeF”. Świeżo wystawiona faktura pojawia się po kilku minutach."]
+    ? ["Nie ma jeszcze faktur", "KSeF jest sprawdzany automatycznie co 15 minut. Nowe faktury pojawią się tu same."]
     : query ? ["Nic nie znaleziono", "Zmień wyszukiwany tekst."]
     : ["Pusto", `Żadna faktura nie ma teraz statusu „${STATUSES[filter].label}”.`];
   return h("div", { class: "empty" }, h("h2", {}, title), h("p", {}, text));
@@ -363,3 +395,4 @@ async function open() {
 
 addEventListener("hashchange", open);
 refresh().catch((error) => toast(error.message, true)).then(open);
+setInterval(checkForNew, 20_000);

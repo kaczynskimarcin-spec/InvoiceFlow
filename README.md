@@ -11,7 +11,7 @@ cp .env.example .env    # ustaw POSTGRES_PASSWORD, KSEF_NIP i KSEF_TOKEN
 docker compose up -d --build
 ```
 
-Panel: http://localhost:8010. Przycisk „Pobierz z KSeF” ściąga nowe faktury, a każdą można przejrzeć, zatwierdzić albo oznaczyć do sprawdzenia.
+Panel: http://localhost:8010. Nowe faktury z KSeF pojawiają się w nim same, a każdą można przejrzeć, zatwierdzić albo oznaczyć do sprawdzenia.
 
 | Adres | Działanie |
 | --- | --- |
@@ -31,7 +31,8 @@ Token generuje się w aplikacji KSeF. Wystarczy uprawnienie do przeglądania fak
 
 Synchronizacja jest przyrostowa i wznawia się po przerwaniu lub wyczerpaniu limitu zapytań.
 Nowa faktura pojawia się po kilku minutach, bo pobierany jest tylko zakres, który KSeF oznaczył jako kompletny.
-Ministerstwo zaleca odstęp co najmniej 15 minut między cyklicznymi synchronizacjami.
+KSeF nie wysyła powiadomień, więc usługa sama sprawdza go co 15 minut (to najkrótszy odstęp zalecany przez ministerstwo).
+Przycisk „Sprawdź teraz” robi to od razu.
 
 ### Walidacja
 
