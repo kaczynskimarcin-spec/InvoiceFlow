@@ -35,7 +35,9 @@ class Details:
     seller_address: str | None = None
     buyer_address: str | None = None
     due_date: date | None = None
-    paid: bool = False
+    amount_due: Decimal | None = None
+    paid_at_issue: bool = False
+    partial_payments: list[tuple[Decimal, date]] = field(default_factory=list)
     bank_account: str | None = None
     split_payment: bool = False
     items: list[Item] = field(default_factory=list)
@@ -55,6 +57,21 @@ def _decimal(node: Element, path: str) -> Decimal | None:
 def _address(root: Element, party: str) -> str | None:
     lines = [_text(root, f"{party}/Adres/{line}") for line in ("AdresL1", "AdresL2")]
     return ", ".join(filter(None, lines)) or None
+
+
+def _amount_due(invoice: Element) -> Decimal | None:
+    if _text(invoice, "Rozliczenie/DoRozliczenia"):  # nadpłata, nic nie zostaje do zapłaty
+        return Decimal(0)
+    due = _decimal(invoice, "Rozliczenie/DoZaplaty")
+    return due if due is not None else _decimal(invoice, "P_15")
+
+
+def _partial_payments(invoice: Element) -> list[tuple[Decimal, date]]:
+    return [
+        (_decimal(node, "KwotaZaplatyCzesciowej"), date.fromisoformat(_text(node, "DataZaplatyCzesciowej")[:10]))
+        for node in invoice.findall("{*}Platnosc/{*}ZaplataCzesciowa")
+        if _decimal(node, "KwotaZaplatyCzesciowej")
+    ]
 
 
 def _item(row: Element) -> Item:
@@ -91,7 +108,11 @@ def parse(xml: bytes) -> Details:
         seller_address=_address(root, "Podmiot1"),
         buyer_address=_address(root, "Podmiot2"),
         due_date=min(due_dates, default=None),  # przy ratach liczy się najbliższa
-        paid=_text(invoice, "Platnosc/Zaplacono") == "1",
+        amount_due=_amount_due(invoice),
+        # „2” oznacza zapłatę całości w częściach
+        paid_at_issue=_text(invoice, "Platnosc/Zaplacono") == "1"
+        or _text(invoice, "Platnosc/ZnacznikZaplatyCzesciowej") == "2",
+        partial_payments=_partial_payments(invoice),
         bank_account=_text(invoice, "Platnosc/RachunekBankowy/NrRB"),
         split_payment=_text(invoice, "Adnotacje/P_18A") == "1",
         items=[_item(row) for row in invoice.findall("{*}FaWiersz")],

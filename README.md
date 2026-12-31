@@ -13,6 +13,8 @@ docker compose up -d --build
 
 Panel: http://localhost:8010. Nowe faktury z KSeF pojawiają się w nim same, a każdą można przejrzeć, zatwierdzić albo oznaczyć do sprawdzenia.
 Zakładka „Płatności” pokazuje, komu, ile i do kiedy trzeba zapłacić, i daje dane do przelewu gotowe do skopiowania.
+Fakturę można płacić w częściach: wpłatę ustawia się suwakiem albo wpisuje dokładnie, a terminarz liczy to, co zostało.
+Zapłaty częściowe i odliczenia wykazane na fakturze są uwzględniane automatycznie.
 
 Faktury dostają automatycznie kategorię (paliwo, sprzęt, usługi, materiały, inne) na podstawie nazw pozycji.
 Po ręcznej zmianie następne faktury tego sprzedawcy trafiają do wybranej kategorii. Reguły są w `api/app/categories.py`.
@@ -25,7 +27,8 @@ Po ręcznej zmianie następne faktury tego sprzedawcy trafiają do wybranej kate
 | `GET /invoices/{id}/xml` | oryginalny XML z KSeF |
 | `PUT /invoices/{id}/status` | zmiana statusu: `approved` albo `needs_review` |
 | `PUT /invoices/{id}/category` | zmiana kategorii |
-| `PUT /invoices/{id}/paid` | oznaczenie faktury jako zapłaconej lub nie |
+| `POST /invoices/{id}/payments` | dodanie wpłaty: `amount` i `paid_on` |
+| `DELETE /invoices/{id}/payments/{payment_id}` | usunięcie wpłaty |
 | `GET /status` | firma, środowisko i ostatnia synchronizacja |
 
 Dokumentacja API: http://localhost:8010/docs. Usługa i baza są dostępne tylko z tego komputera.
@@ -51,7 +54,7 @@ Każda pobrana faktura jest sprawdzana, a ta z uwagami trafia do statusu „Do s
 
 ### Bez własnej firmy
 
-Skrypt zakłada w publicznym środowisku testowym KSeF fikcyjną firmę, wystawia jej dziewięć faktur (dwie z celowymi błędami) i wypisuje wartości do `.env`:
+Skrypt zakłada w publicznym środowisku testowym KSeF fikcyjną firmę, wystawia jej dziesięć faktur (dwie z celowymi błędami) i wypisuje wartości do `.env`:
 
 ```bash
 docker compose run --rm --build test python tests/ksef_sandbox.py

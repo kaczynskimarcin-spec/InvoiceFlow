@@ -10,7 +10,7 @@ def test_reads_details():
     details = parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING))
     assert details.seller_address == "ul. Przykładowa 5/2, 00-000 Testowo"
     assert details.due_date == date.today() + timedelta(days=14)
-    assert (details.paid, details.bank_account) == (False, "1" * 26)
+    assert (details.paid_at_issue, details.bank_account) == (False, "1" * 26)
     first, second = details.items
     assert (first.description, first.unit, first.quantity, first.unit_price) == ("Usługi doradcze", "godz.", 10, 150)
     assert (second.amount, second.vat_rate, second.amounts_include_vat) == (Decimal("501.00"), "23", False)
@@ -23,7 +23,7 @@ def test_split_payment():
 
 def test_paid_invoice_has_no_due_date():
     details = parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING, paid=True))
-    assert (details.paid, details.due_date) == (True, None)
+    assert (details.paid_at_issue, details.due_date) == (True, None)
 
 
 def test_older_schema_gross_prices_corrections_and_instalments():
@@ -48,3 +48,22 @@ def test_older_schema_gross_prices_corrections_and_instalments():
 def test_rejects_other_documents(xml):
     with pytest.raises(UnsupportedInvoice):
         parse(xml)
+
+
+def test_partial_payment_and_deduction():
+    details = parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING, prepaid="500.00", deduction="61.23"))
+    assert details.partial_payments == [(Decimal(500), date.today())]
+    assert details.amount_due == Decimal("2400.00")
+    assert details.paid_at_issue is False
+
+
+@pytest.mark.parametrize(
+    ("body", "paid", "due"),
+    [
+        (b"<Platnosc><ZnacznikZaplatyCzesciowej>2</ZnacznikZaplatyCzesciowej></Platnosc>", True, 100),
+        (b"<Rozliczenie><DoRozliczenia>20</DoRozliczenia></Rozliczenie>", False, 0),
+    ],
+)
+def test_settled_in_parts_or_overpaid(body, paid, due):
+    details = parse(b"<Faktura><Fa><P_15>100</P_15>" + body + b"</Fa></Faktura>")
+    assert (details.paid_at_issue, details.amount_due) == (paid, due)

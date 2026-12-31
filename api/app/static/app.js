@@ -54,6 +54,7 @@ const moment = (value) => new Date(value).toLocaleString("pl-PL", { dateStyle: "
 const account = (value) => /^\d{26}$/.test(value ?? "") ? value.replace(/^(\d\d)/, "$1 ").replace(/(\d{4})(?=\d)/g, "$1 ") : value;
 const vatRate = (value) => /^\d+$/.test(value ?? "") ? `${value}%` : value ?? "";
 const today = () => new Date().toLocaleDateString("sv-SE");
+const isPartial = (invoice) => !invoice.paid && invoice.paid_amount !== 0;
 const isLate = (invoice) => !invoice.paid && invoice.due_date && invoice.due_date < today();
 
 function plural(count, one, few, many) {
@@ -138,14 +139,26 @@ async function changeCategory(invoice, value) {
   }
 }
 
-async function changePaid(invoice, paid) {
+async function addPayment(invoice, value, paidOn = today()) {
+  const { id } = await api(`invoices/${invoice.id}/payments`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount: value.toFixed(2), paid_on: paidOn }),
+  });
+  await refresh();
+  await render(false);
+  const left = invoices.find((item) => item.id === invoice.id).remaining_amount;
+  toast(`Faktura ${invoice.invoice_number}: ${left ? `zostało ${amount(left, invoice.currency)}` : "zapłacona w całości"}`,
+    false, () => removePayment(invoice, { id, amount: value, paid_on: paidOn }, false));
+}
+
+const payRest = (invoice) => addPayment(invoice, invoice.remaining_amount).catch((error) => toast(error.message, true));
+
+async function removePayment(invoice, payment, canUndo = true) {
   try {
-    await api(`invoices/${invoice.id}/paid`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paid }),
-    });
+    await api(`invoices/${invoice.id}/payments/${payment.id}`, { method: "DELETE" });
     await refresh();
     await render(false);
-    toast(`Faktura ${invoice.invoice_number}: ${paid ? "zapłacona" : "do zapłaty"}`, false, () => changePaid(invoice, !paid));
+    toast(`Usunięto wpłatę ${amount(payment.amount, invoice.currency)}`, false, canUndo &&
+      (() => addPayment(invoice, payment.amount, payment.paid_on).catch((error) => toast(error.message, true))));
   } catch (error) {
     toast(error.message, true);
   }
@@ -261,7 +274,8 @@ function table(rows) {
       h("td", {}, day(invoice.issue_date)),
       h("td", {}, invoice.paid ? h("span", { class: "badge paid" }, "Zapłacona")
         : h("span", { class: isLate(invoice) ? "late" : "" }, day(invoice.due_date) ?? "Nie podano", isLate(invoice) && " (po terminie)")),
-      h("td", { class: "num" }, h("b", {}, money(invoice.gross_amount)), ` ${invoice.currency}`),
+      h("td", { class: "num" }, h("b", {}, money(invoice.gross_amount)), ` ${invoice.currency}`,
+        isPartial(invoice) && h("small", {}, `zostało ${money(invoice.remaining_amount)}`)),
       h("td", {}, badge(invoice), invoice.issues.length > 0 &&
         h("small", { class: "issue" }, invoice.issues.map((issue) => ISSUES[issue.code]).join(", "))),
       h("td", {}, CATEGORIES[invoice.category]),
@@ -283,7 +297,7 @@ function when(days) {
 // Kwot w różnych walutach nie wolno dodawać do siebie
 function totals(rows) {
   const sums = new Map();
-  for (const row of rows) sums.set(row.currency, (sums.get(row.currency) ?? 0) + Math.round(row.gross_amount * 100));
+  for (const row of rows) sums.set(row.currency, (sums.get(row.currency) ?? 0) + Math.round(row.remaining_amount * 100));
   return sums.size ? [...sums].map(([currency, cents]) => amount(cents / 100, currency)) : ["Nic do zapłaty"];
 }
 
@@ -321,12 +335,112 @@ function paymentGroup([title, rows]) {
           invoice.status === "needs_review" && h("span", { class: "badge needs_review" }, "Do sprawdzenia przed zapłatą"))),
       h("div", { class: "account" }, invoice.bank_account
         ? [h("span", {}, account(invoice.bank_account)),
-          invoice.gross_amount > 0 && h("button", { class: "btn", "aria-label": `Dane do przelewu za fakturę ${invoice.invoice_number}`, onclick: () => openTransfer(invoice) }, icon("transfer-icon"), "Przelew")]
+          invoice.remaining_amount > 0 && h("button", { class: "btn", "aria-label": `Dane do przelewu za fakturę ${invoice.invoice_number}`, onclick: () => openTransfer(invoice) }, icon("transfer-icon"), "Przelew")]
         : h("span", { class: "muted" }, "Brak rachunku na fakturze")),
-      h("b", { class: "num" }, amount(invoice.gross_amount, invoice.currency)),
-      h("button", { class: "btn", "aria-label": `Oznacz fakturę ${invoice.invoice_number} jako zapłaconą`, onclick: () => changePaid(invoice, true) }, icon("check"), "Zapłacona"),
+      h("div", { class: "num" }, h("b", {}, amount(invoice.remaining_amount, invoice.currency)),
+        isPartial(invoice) && h("small", { class: "muted" }, `z ${money(invoice.amount_due)}`),
+        isPartial(invoice) && paidBar(invoice)),
+      h("div", { class: "pay" },
+        invoice.remaining_amount > 0 && h("button", { class: "btn", "aria-label": `Dodaj wpłatę do faktury ${invoice.invoice_number}`, onclick: () => openPayment(invoice) }, icon("plus"), "Wpłata"),
+        h("button", { class: "btn", "aria-label": `Oznacz fakturę ${invoice.invoice_number} jako zapłaconą w całości`, onclick: () => payRest(invoice) }, icon("check"), "Zapłacona")),
     ))),
   );
+}
+
+// --- wpłaty ---
+
+const paidShare = (invoice) => invoice.amount_due ? Math.round(invoice.paid_amount / invoice.amount_due * 100) : 100;
+const paidBar = (invoice) => h("progress", { value: paidShare(invoice), max: 100, "aria-label": `Zapłacono ${paidShare(invoice)}%` });
+
+// Przyjmuje zapis polski i angielski: 1 234,56 oraz 1234.56
+function readAmount(text) {
+  const clean = text.replace(/[\s\u00a0]/g, "").replace(",", ".");
+  return /^\d+(\.\d{1,2})?$/.test(clean) ? Math.round(Number(clean) * 100) : null;
+}
+
+function openPayment(invoice) {
+  const left = Math.round(invoice.remaining_amount * 100); // liczymy w groszach
+  const text = (cents) => (cents / 100).toFixed(2).replace(".", ",");
+  const slider = h("input", { type: "range", min: 0, max: 100, step: 1, value: 100, "aria-label": "Część pozostałej kwoty w procentach" });
+  const field = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", value: text(left), id: "payment-amount" });
+  const when = h("input", { type: "date", value: today(), max: today(), id: "payment-date" });
+  const percent = h("output", {}, "100%");
+  const result = h("p", { class: "result", role: "status" });
+  const save = h("button", { class: "btn primary", type: "submit" }, icon("check"), "Zapisz wpłatę");
+  const dialog = $("dialog");
+  const check = () => {
+    const cents = readAmount(field.value);
+    const problem = cents == null ? "Wpisz kwotę, np. 150,00."
+      : cents === 0 ? "Kwota musi być większa od zera."
+      : cents > left ? `To więcej niż pozostało do zapłaty (${amount(left / 100, invoice.currency)}).`
+      : !when.value || when.value > today() ? "Podaj datę wpłaty, najpóźniej dzisiejszą." : null;
+    result.classList.toggle("late", Boolean(problem));
+    result.replaceChildren(problem ?? (cents === left ? "Faktura będzie zapłacona w całości."
+      : `Po tej wpłacie zostanie ${amount((left - cents) / 100, invoice.currency)}.`));
+    save.disabled = Boolean(problem);
+    return cents;
+  };
+  slider.addEventListener("input", () => {
+    field.value = text(Math.round(left * slider.value / 100));
+    percent.value = `${slider.value}%`;
+    check();
+  });
+  field.addEventListener("input", () => {
+    const cents = check();
+    if (cents == null) return;
+    slider.value = Math.min(100, cents / left * 100);
+    percent.value = `${slider.value}%`;
+  });
+  when.addEventListener("input", check);
+  const submit = async (event) => {
+    event.preventDefault();
+    const cents = check();
+    if (save.disabled) return;
+    save.disabled = true;
+    try {
+      await addPayment(invoice, cents / 100, when.value);
+      dialog.close();
+    } catch (error) {
+      result.classList.add("late");
+      result.replaceChildren(error.message);
+      save.disabled = false;
+    }
+  };
+  dialog.replaceChildren(
+    h("header", {}, h("h2", { id: "dialog-title" }, `Wpłata do faktury ${invoice.invoice_number}`),
+      h("button", { class: "icon-btn", "aria-label": "Zamknij", onclick: () => dialog.close() }, icon("close"))),
+    h("p", { class: "muted" }, invoice.seller_name ?? `NIP ${invoice.seller_nip}`),
+    h("p", {}, "Pozostało do zapłaty: ", h("b", {}, amount(invoice.remaining_amount, invoice.currency)),
+      isPartial(invoice) && ` z ${amount(invoice.amount_due, invoice.currency)}`),
+    h("form", { onsubmit: submit },
+      h("div", { class: "slider" }, slider, percent),
+      h("div", { class: "inputs" },
+        h("label", { for: "payment-amount" }, `Kwota (${invoice.currency})`, field), h("label", { for: "payment-date" }, "Data wpłaty", when)),
+      result, h("footer", {}, save)),
+  );
+  check();
+  dialog.showModal();
+  field.select();
+}
+
+function paymentHistory(invoice) {
+  const { currency } = invoice;
+  const rows = invoice.payments.map((payment) => h("li", {},
+    h("span", {}, day(payment.paid_on)), h("b", {}, amount(payment.amount, currency)),
+    h("span", { class: "muted" }, payment.from_invoice ? "Wykazana na fakturze" : ""),
+    !payment.from_invoice && h("button", { class: "icon-btn", title: "Usuń wpłatę", "aria-label": `Usuń wpłatę ${amount(payment.amount, currency)} z dnia ${day(payment.paid_on)}`, onclick: () => removePayment(invoice, payment) }, icon("close"))));
+  return h("section", { class: "card history" },
+    h("header", {}, h("h2", {}, "Płatności"),
+      invoice.remaining_amount > 0 && h("button", { class: "btn", onclick: () => openPayment(invoice) }, icon("plus"), "Dodaj wpłatę")),
+    h("div", { class: "sums" },
+      h("span", {}, "Do zapłaty ", h("b", {}, amount(invoice.amount_due, currency))),
+      h("span", {}, "Zapłacono ", h("b", {}, amount(invoice.paid_amount, currency))),
+      h("span", {}, "Pozostało ", h("b", {}, amount(invoice.remaining_amount, currency)))),
+    paidBar(invoice),
+    invoice.amount_due !== invoice.gross_amount && h("p", { class: "muted" },
+      `Kwota do zapłaty różni się od brutto (${amount(invoice.gross_amount, currency)}), bo faktura zawiera obciążenia lub odliczenia.`),
+    rows.length ? h("ul", {}, rows)
+      : h("p", { class: "muted" }, invoice.paid_at_issue ? "Sprzedawca oznaczył fakturę jako zapłaconą." : "Nie ma jeszcze wpłat."));
 }
 
 // --- dane do przelewu ---
@@ -346,31 +460,33 @@ async function copy(text, button) {
 function openTransfer(invoice) {
   // Kwota bez spacji i waluty, żeby formularz banku ją przyjął
   const plain = (value) => value.toFixed(2).replace(".", ",");
+  // Przy niepełnej kwocie VAT dzielimy proporcjonalnie
+  const vat = invoice.vat_amount == null ? null : Math.round(invoice.vat_amount * invoice.remaining_amount / invoice.gross_amount * 100) / 100;
   const rows = [
     ["Odbiorca", invoice.seller_name],
     ["Rachunek", account(invoice.bank_account), invoice.bank_account],
-    ["Kwota", amount(invoice.gross_amount, invoice.currency), plain(invoice.gross_amount)],
+    ["Kwota", amount(invoice.remaining_amount, invoice.currency), plain(invoice.remaining_amount)],
     ["Tytuł", `Faktura ${invoice.invoice_number}`],
     ...(invoice.split_payment ? [
-      ["W tym VAT", amount(invoice.vat_amount, invoice.currency), invoice.vat_amount == null ? null : plain(invoice.vat_amount)],
+      ["W tym VAT", amount(vat, invoice.currency), vat == null ? null : plain(vat)],
       ["NIP odbiorcy", invoice.seller_nip],
       ["Nr faktury", invoice.invoice_number],
     ] : []),
   ].filter(([, shown]) => shown).map(([label, shown, value = shown]) => [label, shown, value]);
-  const dialog = $("transfer");
+  const dialog = $("dialog");
   const copyButton = (label, text, name) => {
     const button = h("button", { class: "btn", "aria-label": name, onclick: () => copy(text, button) }, icon("copy"), label);
     return button;
   };
   dialog.replaceChildren(
-    h("header", {}, h("h2", { id: "transfer-title" }, "Dane do przelewu"),
+    h("header", {}, h("h2", { id: "dialog-title" }, "Dane do przelewu"),
       h("button", { class: "icon-btn", "aria-label": "Zamknij", onclick: () => dialog.close() }, icon("close"))),
     ...(invoice.status === "needs_review" ? [h("p", { class: "note" }, icon("alert"), "Ta faktura czeka na sprawdzenie. Wyjaśnij uwagi przed zapłatą.")] : []),
     ...(invoice.split_payment ? [h("p", { class: "note" }, icon("alert"), "Obowiązkowa podzielona płatność. W banku wybierz przelew podzielony (MPP).")] : []),
     h("dl", {}, rows.map(([label, shown, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, shown),
       copyButton("Kopiuj", value, `Kopiuj: ${label}`)))),
     h("footer", {}, copyButton("Kopiuj wszystko", rows.map(([label, , value]) => `${label}: ${value}`).join("\n"), "Kopiuj wszystkie dane"),
-      h("button", { class: "btn primary", onclick: () => { dialog.close(); changePaid(invoice, true); } }, icon("check"), "Zapłacona")),
+      h("button", { class: "btn primary", onclick: () => { dialog.close(); payRest(invoice); } }, icon("check"), "Zapłacona")),
   );
   dialog.showModal();
 }
@@ -492,9 +608,9 @@ function side(invoice, steps) {
     h("div", { class: "progress" }, h("div", {}, h("span", {}, "Postęp"), h("span", {}, `${progress}%`)),
       h("progress", { value: progress, max: 100, "aria-label": "Postęp obiegu faktury" })),
     h("div", { class: "actions" }, invoice.status !== "approved" && approve, invoice.status !== "needs_review" && review,
-      !invoice.paid && invoice.bank_account && invoice.gross_amount > 0 &&
+      invoice.bank_account && invoice.remaining_amount > 0 &&
         h("button", { class: "btn", onclick: () => openTransfer(invoice) }, icon("transfer-icon"), "Dane do przelewu"),
-      h("button", { class: "btn", onclick: () => changePaid(invoice, !invoice.paid) }, invoice.paid ? "Cofnij zapłatę" : "Oznacz jako zapłaconą")),
+      !invoice.paid && h("button", { class: "btn", onclick: () => payRest(invoice) }, "Zapłacona w całości")),
   );
 }
 
@@ -506,6 +622,7 @@ function renderInvoice(invoice, animate) {
       h("li", { class: step.state, "aria-current": step.state === "now" ? "step" : null }, h("span", { class: "dot" }, icon(step.icon)), h("span", {}, step.name)))),
     ...(invoice.issues.length ? [issues(invoice)] : []),
     h("div", { class: "detail" }, preview(invoice, animate), fields(invoice), side(invoice, steps)),
+    paymentHistory(invoice),
     h("section", { class: "banner" }, icon("shield"),
       h("div", {}, h("h2", {}, "Dane prosto z KSeF"),
         h("p", {}, connection.last_sync ? `Ostatnia synchronizacja: ${moment(connection.last_sync)}` : "Synchronizacja jeszcze się nie zakończyła.")),
@@ -545,7 +662,7 @@ async function open() {
   }
 }
 
-$("transfer").addEventListener("click", (event) => { if (event.target === event.currentTarget) event.target.close(); });
-addEventListener("hashchange", () => { $("transfer").close(); open(); });
+$("dialog").addEventListener("click", (event) => { if (event.target === event.currentTarget) event.target.close(); });
+addEventListener("hashchange", () => { $("dialog").close(); open(); });
 refresh().catch((error) => toast(error.message, true)).then(open);
 setInterval(checkForNew, 20_000);

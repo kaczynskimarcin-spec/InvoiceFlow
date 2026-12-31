@@ -40,7 +40,7 @@ def find_issues(invoice: dict, items: list[dict]) -> list[dict]:
 
     if not valid_nip(invoice["seller_nip"]):
         report("nip", "NIP sprzedawcy ma błędną sumę kontrolną.", "seller_id")
-    if invoice["due_date"] and not invoice["paid"] and invoice["due_date"] < invoice["issue_date"]:
+    if invoice["due_date"] and not invoice["paid_at_issue"] and invoice["due_date"] < invoice["issue_date"]:
         report("due_date", "Termin płatności jest wcześniejszy niż data wystawienia.", "due", "issue")
 
     # Zaliczki, rozliczenia i korekty mają inne zasady sumowania

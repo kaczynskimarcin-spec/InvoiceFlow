@@ -1,7 +1,8 @@
 import os
 import threading
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -9,14 +10,16 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .ksef import BASE_URLS, KsefClient, KsefError
+from .payments import INVOICES, PaymentError, add_payment
 from .sync import SyncConflict, SyncResult, SyncRunning, synchronize
 from .watcher import watch
 
 INVOICE_COLUMNS = """id, status, processing_note, issues, ksef_number, permanent_storage_date, form_code,
-    invoice_type, invoice_number, issue_date, due_date, paid, bank_account, split_payment,
+    invoice_type, invoice_number, issue_date, due_date, bank_account, split_payment,
+    paid, paid_at_issue, amount_due, paid_amount, remaining_amount,
     category, category_manual,
     seller_nip, seller_name, seller_address, buyer_id, buyer_name, buyer_address,
     currency, net_amount, vat_amount, gross_amount, created_at"""
@@ -101,7 +104,7 @@ def _sync() -> SyncResult:
 def list_invoices():
     with connect() as connection:
         return connection.execute(
-            f"SELECT {INVOICE_COLUMNS} FROM invoices ORDER BY issue_date DESC, id DESC"
+            f"SELECT {INVOICE_COLUMNS} FROM {INVOICES} ORDER BY issue_date DESC, id DESC"
         ).fetchall()
 
 
@@ -109,7 +112,7 @@ def list_invoices():
 def get_invoice(invoice_id: int):
     with connect() as connection:
         invoice = connection.execute(
-            f"SELECT {INVOICE_COLUMNS} FROM invoices WHERE id = %s", (invoice_id,)
+            f"SELECT {INVOICE_COLUMNS} FROM {INVOICES} WHERE id = %s", (invoice_id,)
         ).fetchone()
         if invoice is None:
             raise HTTPException(404, "Nie ma takiej faktury")
@@ -117,6 +120,11 @@ def get_invoice(invoice_id: int):
             """SELECT position, description, unit, quantity, unit_price, amount,
                       amounts_include_vat, vat_rate, before_correction
                FROM invoice_items WHERE invoice_id = %s ORDER BY position""",
+            (invoice_id,),
+        ).fetchall()
+        invoice["payments"] = connection.execute(
+            """SELECT id, amount, paid_on, from_invoice FROM payments
+               WHERE invoice_id = %s ORDER BY paid_on, id""",
             (invoice_id,),
         ).fetchall()
     return invoice
@@ -160,18 +168,32 @@ def change_category(invoice_id: int, change: CategoryChange) -> None:
         raise HTTPException(404, "Nie ma takiej faktury")
 
 
-class PaymentChange(BaseModel):
-    paid: bool
+class Payment(BaseModel):
+    amount: Decimal = Field(max_digits=18, decimal_places=2)
+    paid_on: date
 
 
-@app.put("/invoices/{invoice_id}/paid", status_code=204)
-def change_payment(invoice_id: int, change: PaymentChange) -> None:
-    with connect() as connection:
-        updated = connection.execute(
-            "UPDATE invoices SET paid = %s WHERE id = %s", (change.paid, invoice_id)
-        ).rowcount
-    if not updated:
+@app.post("/invoices/{invoice_id}/payments", status_code=201)
+def create_payment(invoice_id: int, payment: Payment):
+    try:
+        with connect() as connection:
+            payment_id = add_payment(connection, invoice_id, payment.amount, payment.paid_on)
+    except PaymentError as error:
+        raise HTTPException(409, str(error)) from error
+    if payment_id is None:
         raise HTTPException(404, "Nie ma takiej faktury")
+    return {"id": payment_id}
+
+
+@app.delete("/invoices/{invoice_id}/payments/{payment_id}", status_code=204)
+def delete_payment(invoice_id: int, payment_id: int) -> None:
+    """Usuwa wpłatę dodaną w panelu. Zapłaty wykazane na fakturze zostają."""
+    with connect() as connection:
+        deleted = connection.execute(
+            "DELETE FROM payments WHERE id = %s AND invoice_id = %s AND NOT from_invoice", (payment_id, invoice_id)
+        ).rowcount
+    if not deleted:
+        raise HTTPException(404, "Nie ma takiej wpłaty")
 
 
 # Na końcu, bo obsługuje wszystkie pozostałe adresy

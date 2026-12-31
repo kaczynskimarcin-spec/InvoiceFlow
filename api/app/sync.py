@@ -134,7 +134,8 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
         "invoice_number": metadata["invoiceNumber"],
         "issue_date": metadata["issueDate"],
         "due_date": details.due_date,
-        "paid": details.paid,
+        "paid_at_issue": details.paid_at_issue,
+        "amount_due": metadata["grossAmount"] if details.amount_due is None else details.amount_due,
         "bank_account": details.bank_account,
         "split_payment": details.split_payment,
         "seller_nip": metadata["seller"]["nip"],
@@ -161,6 +162,10 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
                       amounts_include_vat, vat_rate, before_correction)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 [(invoice_id, position, *astuple(item)) for position, item in enumerate(details.items, start=1)],
+            )
+            cursor.executemany(
+                "INSERT INTO payments (invoice_id, amount, paid_on, from_invoice) VALUES (%s, %s, %s, true)",
+                [(invoice_id, amount, paid_on) for amount, paid_on in details.partial_payments],
             )
         check_new_invoices(connection)
         categorize_new_invoices(connection)

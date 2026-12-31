@@ -135,7 +135,7 @@ def database():
 @pytest.fixture
 def ksef(database, monkeypatch):
     with psycopg.connect() as connection:
-        connection.execute("TRUNCATE invoices, invoice_items, ksef_sync")
+        connection.execute("TRUNCATE invoices, invoice_items, payments, ksef_sync")
     fake = FakeKsef()
     for name, value in {"KSEF_ENV": "test", "KSEF_NIP": BUYER, "KSEF_TOKEN": "sekret", "KSEF_SYNC_FROM": ""}.items():
         monkeypatch.setenv(name, value)
@@ -230,10 +230,6 @@ def test_panel_and_status_change(ksef, client):
     for status in ("approved", "needs_review"):
         assert client.put(f"{path}/status", json={"status": status}).status_code == 204
         assert client.get(path).json()["status"] == status
-    for paid in (True, False):
-        assert client.put(f"{path}/paid", json={"paid": paid}).status_code == 204
-        assert client.get(path).json()["paid"] is paid
-    assert client.put("/invoices/999999/paid", json={"paid": True}).status_code == 404
     assert client.put(f"{path}/status", json={"status": "inny"}).status_code == 422
     assert client.put("/invoices/999999/status", json={"status": "approved"}).status_code == 404
     assert "InvoiceFlow" in client.get("/").text
@@ -328,3 +324,56 @@ def test_category_is_automatic_and_learns_from_the_user(ksef, client):
     client.post("/sync")
     invoices = by_number(client)
     assert [invoices[f"FV/{n}"]["category"] for n in (1, 2, 3)] == ["materials", "materials", "services"]
+
+
+def test_partial_payments(ksef, client):
+    ksef.add(1)  # 184,50 brutto
+    client.post("/sync")
+    path = f"/invoices/{by_number(client)['FV/1']['id']}"
+
+    def pay(amount, paid_on="2026-12-30"):
+        return client.post(f"{path}/payments", json={"amount": amount, "paid_on": paid_on})
+
+    def state():
+        invoice = client.get(path).json()
+        return invoice["paid_amount"], invoice["remaining_amount"], invoice["paid"]
+
+    assert state() == (0, 184.5, False)
+    first = pay("100.10").json()["id"]
+    assert state() == (100.1, 84.4, False)
+    assert by_number(client)["FV/1"]["remaining_amount"] == 84.4
+
+    too_much = pay("84.41")
+    assert (too_much.status_code, too_much.json()["detail"]) == (409, "Do zapłaty zostało tylko 84,40")
+    assert [pay(amount).status_code for amount in ("0", "-5", "1.001", "x")] == [409, 409, 422, 422]
+    assert pay("1", "2999-01-01").status_code == 409
+
+    assert pay("84.40").status_code == 201
+    assert state() == (184.5, 0, True)
+    assert pay("0.01").status_code == 409
+    assert [p["amount"] for p in client.get(path).json()["payments"]] == [100.1, 84.4]
+
+    assert client.delete(f"{path}/payments/{first}").status_code == 204
+    assert state() == (84.4, 100.1, False)
+    assert client.delete(f"{path}/payments/{first}").status_code == 404
+    assert client.post("/invoices/999999/payments", json={"amount": 1, "paid_on": "2026-12-30"}).status_code == 404
+
+
+def test_payments_from_invoice_and_refunds(ksef, client):
+    items = [("Usługa", "szt.", "1", "150.00")]
+    ksef.add(1, xml=fa3(SELLER, BUYER, "FV/1", items, prepaid="80.00", deduction="4.50"))
+    ksef.add(2, xml=fa3(SELLER, BUYER, "FV/2", items, paid=True))
+    ksef.add(3, invoiceType="Kor", xml=b"<Faktura><Fa><P_15>-50.00</P_15></Fa></Faktura>", grossAmount=-50)
+    client.post("/sync")
+    invoices = by_number(client)
+    found = [[invoices[f"FV/{n}"][key] for key in ("amount_due", "paid_amount", "remaining_amount")] for n in (1, 2, 3)]
+    assert found == [[180, 80, 100], [184.5, 184.5, 0], [-50, 0, -50]]
+    path = f"/invoices/{invoices['FV/1']['id']}"
+    prepaid = client.get(path).json()["payments"][0]
+    assert prepaid["from_invoice"] is True
+    assert client.delete(f"{path}/payments/{prepaid['id']}").status_code == 404
+    refund = client.post(
+        f"/invoices/{invoices['FV/3']['id']}/payments", json={"amount": -50, "paid_on": "2026-12-30"}
+    )
+    assert refund.status_code == 201
+    assert by_number(client)["FV/3"]["paid"] is True
