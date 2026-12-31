@@ -16,11 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
-BASE_URLS = {
-    "test": "https://api-test.ksef.mf.gov.pl/v2",
-    "demo": "https://api-demo.ksef.mf.gov.pl/v2",
-    "prod": "https://api.ksef.mf.gov.pl/v2",
-}
+BASE_URL = "https://api.ksef.mf.gov.pl/v2"
 MAX_WAIT = 10  # dłuższe oczekiwanie na limit zostawiamy kolejnej synchronizacji
 
 
@@ -46,11 +42,10 @@ def encrypt(certificate: bytes, content: bytes) -> str:
 class KsefClient:
     def __init__(
         self,
-        environment: str,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
-        self.http = httpx.Client(base_url=BASE_URLS[environment], timeout=30, transport=transport)
+        self.http = httpx.Client(base_url=BASE_URL, timeout=30, transport=transport)
         self.sleep = sleep
         self.access_token: str | None = None
 

@@ -12,14 +12,14 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-from .ksef import BASE_URLS, KsefClient, KsefError
-from .payments import INVOICES, PaymentError, add_payment
+from .ksef import KsefClient, KsefError
+from .payments import INVOICES, PaymentError, set_paid_amount
 from .sync import SyncConflict, SyncResult, SyncRunning, synchronize
 from .watcher import watch
 
 INVOICE_COLUMNS = """id, status, processing_note, issues, ksef_number, permanent_storage_date, form_code,
     invoice_type, invoice_number, issue_date, due_date, bank_account, split_payment,
-    paid, paid_at_issue, amount_due, paid_amount, remaining_amount,
+    paid, paid_at_issue, amount_due, paid_amount, declared_amount, remaining_amount,
     category, category_manual,
     seller_nip, seller_name, seller_address, buyer_id, buyer_name, buyer_address,
     currency, net_amount, vat_amount, gross_amount, created_at"""
@@ -60,13 +60,16 @@ def health():
 def status():
     """Połączenie z KSeF widoczne w panelu."""
     with connect() as connection:
-        newest = connection.execute("SELECT max(id) AS id FROM invoices").fetchone()["id"]
+        source = connection.execute("SELECT nip, sample FROM ksef_sync").fetchone() or {"nip": None, "sample": False}
+        newest = connection.execute("SELECT id, buyer_name FROM invoices ORDER BY id DESC LIMIT 1").fetchone()
     return {
-        "environment": os.environ.get("KSEF_ENV") or "test",
-        "nip": os.environ.get("KSEF_NIP") or None,
+        "nip": source["nip"] or os.environ.get("KSEF_NIP") or None,
+        "company": newest["buyer_name"] if newest else None,
+        "connected": bool(os.environ.get("KSEF_NIP") and os.environ.get("KSEF_TOKEN")),
+        "sample": source["sample"],
         "last_sync": last_sync(),
         "sync_error": app.state.sync_error,
-        "newest_invoice": newest,
+        "newest_invoice": newest["id"] if newest else None,
     }
 
 
@@ -88,16 +91,13 @@ def sync() -> SyncResult:
 
 
 def _sync() -> SyncResult:
-    environment = os.environ.get("KSEF_ENV") or "test"
     nip, token = os.environ.get("KSEF_NIP"), os.environ.get("KSEF_TOKEN")
-    if environment not in BASE_URLS:
-        raise HTTPException(503, "KSEF_ENV musi mieć wartość test, demo albo prod")
     if not nip or not token:
         raise HTTPException(503, "Uzupełnij KSEF_NIP i KSEF_TOKEN w pliku .env")
     first_day = os.environ.get("KSEF_SYNC_FROM")
     sync_from = datetime.fromisoformat(first_day).replace(tzinfo=UTC) if first_day else None
-    with connect(autocommit=True) as connection, KsefClient(environment) as client:
-        return synchronize(connection, client, environment, nip, token, sync_from)
+    with connect(autocommit=True) as connection, KsefClient() as client:
+        return synchronize(connection, client, nip, token, sync_from)
 
 
 @app.get("/invoices")
@@ -168,21 +168,21 @@ def change_category(invoice_id: int, change: CategoryChange) -> None:
         raise HTTPException(404, "Nie ma takiej faktury")
 
 
-class Payment(BaseModel):
+class PaidAmount(BaseModel):
     amount: Decimal = Field(max_digits=18, decimal_places=2)
     paid_on: date
 
 
-@app.post("/invoices/{invoice_id}/payments", status_code=201)
-def create_payment(invoice_id: int, payment: Payment):
+@app.put("/invoices/{invoice_id}/paid-amount", status_code=204)
+def change_paid_amount(invoice_id: int, paid: PaidAmount) -> None:
+    """Ustawia, ile łącznie zapłacono. Różnica trafia do historii wpłat."""
     try:
         with connect() as connection:
-            payment_id = add_payment(connection, invoice_id, payment.amount, payment.paid_on)
+            found = set_paid_amount(connection, invoice_id, paid.amount, paid.paid_on)
     except PaymentError as error:
         raise HTTPException(409, str(error)) from error
-    if payment_id is None:
+    if not found:
         raise HTTPException(404, "Nie ma takiej faktury")
-    return {"id": payment_id}
 
 
 @app.delete("/invoices/{invoice_id}/payments/{payment_id}", status_code=204)

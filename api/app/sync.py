@@ -40,7 +40,6 @@ class SyncResult:
 def synchronize(
     connection: psycopg.Connection,
     client: KsefClient,
-    environment: str,
     nip: str,
     token: str,
     sync_from: datetime | None = None,
@@ -49,7 +48,7 @@ def synchronize(
     if not connection.execute("SELECT pg_try_advisory_lock(%s) AS locked", (LOCK_ID,)).fetchone()["locked"]:
         raise SyncRunning("Synchronizacja już trwa")
     try:
-        start = _start(connection, environment, nip, sync_from)
+        start = _start(connection, nip, sync_from)
         result = SyncResult()
         check_new_invoices(connection)
         categorize_new_invoices(connection)
@@ -70,17 +69,18 @@ def synchronize(
         connection.execute("SELECT pg_advisory_unlock(%s)", (LOCK_ID,))
 
 
-def _start(connection, environment: str, nip: str, sync_from: datetime | None) -> datetime:
+def _start(connection, nip: str, sync_from: datetime | None) -> datetime:
     connection.execute(
-        "INSERT INTO ksef_sync (environment, nip, synced_to) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-        (environment, nip, sync_from or datetime.now(UTC) - FIRST_SYNC),
+        "INSERT INTO ksef_sync (nip, synced_to) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+        (nip, sync_from or datetime.now(UTC) - FIRST_SYNC),
     )
-    state = connection.execute("SELECT environment, nip, synced_to FROM ksef_sync").fetchone()
-    if (state["environment"], state["nip"]) != (environment, nip):
+    state = connection.execute("SELECT nip, sample, synced_to FROM ksef_sync").fetchone()
+    if state["sample"]:
         raise SyncConflict(
-            f"Baza zawiera faktury NIP {state['nip']} ze środowiska {state['environment']}. "
-            "Dla innej firmy lub środowiska użyj osobnej bazy."
+            "Baza zawiera przykładowe dane. Usuń je: docker compose run --rm api python -m app.examples clear"
         )
+    if state["nip"] != nip:
+        raise SyncConflict(f"Baza zawiera faktury firmy o NIP {state['nip']}. Dla innej firmy użyj osobnej bazy.")
     return state["synced_to"]
 
 
@@ -95,7 +95,7 @@ def _window(connection, client: KsefClient, start: datetime, end: datetime | Non
                 return start
             raise
         for metadata in found["invoices"]:
-            result.fetched += _save(connection, client, metadata)
+            result.fetched += save_invoice(connection, client, metadata)
         if not found["hasMore"]:
             complete_to = datetime.fromisoformat(found["permanentStorageHwmDate"])
             return max(start, min(complete_to, end) if end else complete_to)
@@ -108,7 +108,7 @@ def _window(connection, client: KsefClient, start: datetime, end: datetime | Non
             page += 1
 
 
-def _save(connection, client: KsefClient, metadata: dict) -> bool:
+def save_invoice(connection, client: KsefClient, metadata: dict) -> bool:
     number = metadata["ksefNumber"]
     if connection.execute("SELECT 1 FROM invoices WHERE ksef_number = %s", (number,)).fetchone():
         return False

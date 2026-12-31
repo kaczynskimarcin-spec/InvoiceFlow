@@ -3,19 +3,22 @@ import hashlib
 import json
 import os
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import app.examples as examples
 import app.main as main
 import httpx
 import psycopg
 import pytest
 from app.ksef import KsefClient
+from app.validation import valid_nip
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 from samples import fa3
 
 TEST_DB = "invoiceflow_test"
@@ -137,11 +140,11 @@ def ksef(database, monkeypatch):
     with psycopg.connect() as connection:
         connection.execute("TRUNCATE invoices, invoice_items, payments, ksef_sync")
     fake = FakeKsef()
-    for name, value in {"KSEF_ENV": "test", "KSEF_NIP": BUYER, "KSEF_TOKEN": "sekret", "KSEF_SYNC_FROM": ""}.items():
+    for name, value in {"KSEF_NIP": BUYER, "KSEF_TOKEN": "sekret", "KSEF_SYNC_FROM": ""}.items():
         monkeypatch.setenv(name, value)
     main.app.state.sync_error = None
     monkeypatch.setattr(
-        main, "KsefClient", lambda env: KsefClient(env, transport=httpx.MockTransport(fake), sleep=lambda _: None)
+        main, "KsefClient", lambda: KsefClient(transport=httpx.MockTransport(fake), sleep=lambda _: None)
     )
     return fake
 
@@ -220,7 +223,8 @@ def test_reports_problems(ksef, client, monkeypatch):
 
 def test_panel_and_status_change(ksef, client):
     assert client.get("/status").json() == {
-        "environment": "test", "nip": BUYER, "last_sync": None, "sync_error": None, "newest_invoice": None,
+        "nip": BUYER, "company": None, "connected": True, "sample": False,
+        "last_sync": None, "sync_error": None, "newest_invoice": None,
     }  # fmt: skip
     ksef.add(1)
     client.post("/sync")
@@ -326,37 +330,37 @@ def test_category_is_automatic_and_learns_from_the_user(ksef, client):
     assert [invoices[f"FV/{n}"]["category"] for n in (1, 2, 3)] == ["materials", "materials", "services"]
 
 
-def test_partial_payments(ksef, client):
+def test_paid_amount_and_history(ksef, client):
     ksef.add(1)  # 184,50 brutto
     client.post("/sync")
     path = f"/invoices/{by_number(client)['FV/1']['id']}"
 
-    def pay(amount, paid_on="2026-12-30"):
-        return client.post(f"{path}/payments", json={"amount": amount, "paid_on": paid_on})
+    def pay(total, paid_on="2026-12-30"):
+        return client.put(f"{path}/paid-amount", json={"amount": total, "paid_on": paid_on}).status_code
 
     def state():
         invoice = client.get(path).json()
-        return invoice["paid_amount"], invoice["remaining_amount"], invoice["paid"]
+        return invoice["paid_amount"], invoice["remaining_amount"], [p["amount"] for p in invoice["payments"]]
 
-    assert state() == (0, 184.5, False)
-    first = pay("100.10").json()["id"]
-    assert state() == (100.1, 84.4, False)
-    assert by_number(client)["FV/1"]["remaining_amount"] == 84.4
+    assert state() == (0, 184.5, [])
+    assert pay("100.10") == 204
+    assert pay("150.10") == 204
+    assert pay("150.10") == 204  # ta sama kwota niczego nie dopisuje
+    assert state() == (150.1, 34.4, [100.1, 50])
+    assert [pay(total) for total in ("184.51", "-1", "1.001", "x")] == [409, 409, 422, 422]
+    assert pay("160", "2999-01-01") == 409
 
-    too_much = pay("84.41")
-    assert (too_much.status_code, too_much.json()["detail"]) == (409, "Do zapłaty zostało tylko 84,40")
-    assert [pay(amount).status_code for amount in ("0", "-5", "1.001", "x")] == [409, 409, 422, 422]
-    assert pay("1", "2999-01-01").status_code == 409
-
-    assert pay("84.40").status_code == 201
-    assert state() == (184.5, 0, True)
-    assert pay("0.01").status_code == 409
-    assert [p["amount"] for p in client.get(path).json()["payments"]] == [100.1, 84.4]
-
+    assert pay("184.50") == 204
+    assert by_number(client)["FV/1"]["paid"] is True
+    assert pay("120.10") == 204  # cofa ostatnią wpłatę i część poprzedniej
+    assert state() == (120.1, 64.4, [100.1, 20])
+    first = client.get(path).json()["payments"][0]["id"]
     assert client.delete(f"{path}/payments/{first}").status_code == 204
-    assert state() == (84.4, 100.1, False)
     assert client.delete(f"{path}/payments/{first}").status_code == 404
-    assert client.post("/invoices/999999/payments", json={"amount": 1, "paid_on": "2026-12-30"}).status_code == 404
+    assert state() == (20, 164.5, [20])
+    assert pay("0") == 204
+    assert state() == (0, 184.5, [])
+    assert client.put("/invoices/999999/paid-amount", json={"amount": 1, "paid_on": "2026-12-30"}).status_code == 404
 
 
 def test_payments_from_invoice_and_refunds(ksef, client):
@@ -372,8 +376,34 @@ def test_payments_from_invoice_and_refunds(ksef, client):
     prepaid = client.get(path).json()["payments"][0]
     assert prepaid["from_invoice"] is True
     assert client.delete(f"{path}/payments/{prepaid['id']}").status_code == 404
-    refund = client.post(
-        f"/invoices/{invoices['FV/3']['id']}/payments", json={"amount": -50, "paid_on": "2026-12-30"}
-    )
-    assert refund.status_code == 201
+
+    def pay(number, total):
+        body = {"amount": total, "paid_on": "2026-12-30"}
+        return client.put(f"/invoices/{invoices[number]['id']}/paid-amount", json=body).status_code
+
+    assert pay("FV/1", 79) == 409  # mniej, niż wykazał sprzedawca
+    assert pay("FV/2", 0) == 409
+    assert [pay("FV/3", total) for total in (10, -51, -20, -50, -10, -50)] == [409, 409, 204, 204, 204, 204]
     assert by_number(client)["FV/3"]["paid"] is True
+
+
+def test_examples_load_once_and_can_be_removed(ksef, client):
+    with psycopg.connect(row_factory=dict_row) as connection:
+        assert examples.load(connection, date.today()) == len(examples.EXAMPLES)
+    with psycopg.connect(row_factory=dict_row) as connection, pytest.raises(SystemExit):
+        examples.load(connection, date.today())
+    invoices = client.get("/invoices").json()
+    problems = sorted(issue["code"] for invoice in invoices for issue in invoice["issues"])
+    assert problems == ["duplicate", "total"]
+    assert {invoice["category"] for invoice in invoices} == {"fuel", "equipment", "services", "materials", "other"}
+    assert all(valid_nip(invoice["seller_nip"]) and invoice["processing_note"] is None for invoice in invoices)
+    assert client.get("/status").json()["sample"] is True
+
+    blocked = client.post("/sync")  # przykłady nie mieszają się z prawdziwymi fakturami
+    assert (blocked.status_code, len(client.get("/invoices").json())) == (409, len(invoices))
+    with psycopg.connect(row_factory=dict_row) as connection:
+        examples.clear(connection)
+    assert client.get("/invoices").json() == []
+    client.post("/sync")
+    with psycopg.connect(row_factory=dict_row) as connection, pytest.raises(SystemExit):
+        examples.clear(connection)  # prawdziwej bazy nie czyści

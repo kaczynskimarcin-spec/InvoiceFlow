@@ -8,9 +8,9 @@ from samples import CONSULTING, fa3
 
 def test_reads_details():
     details = parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING))
-    assert details.seller_address == "ul. Przykładowa 5/2, 00-000 Testowo"
+    assert details.seller_address == "ul. Morska 5/2, 81-001 Gdynia"
     assert details.due_date == date.today() + timedelta(days=14)
-    assert (details.paid_at_issue, details.bank_account) == (False, "1" * 26)
+    assert (details.paid_at_issue, len(details.bank_account)) == (False, 26)
     first, second = details.items
     assert (first.description, first.unit, first.quantity, first.unit_price) == ("Usługi doradcze", "godz.", 10, 150)
     assert (second.amount, second.vat_rate, second.amounts_include_vat) == (Decimal("501.00"), "23", False)
