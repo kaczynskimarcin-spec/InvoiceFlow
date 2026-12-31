@@ -7,6 +7,7 @@ const TYPES = {
   Vat: "Faktura VAT", Kor: "Faktura korygująca", Zal: "Faktura zaliczkowa", Roz: "Faktura rozliczeniowa",
   Upr: "Faktura uproszczona", KorZal: "Korekta faktury zaliczkowej", KorRoz: "Korekta faktury rozliczeniowej",
 };
+const CATEGORIES = { fuel: "Paliwo", equipment: "Sprzęt", services: "Usługi", materials: "Materiały", other: "Inne" };
 const ISSUES = {
   nip: "Błędny NIP", due_date: "Błędny termin", total: "Niezgodna suma", items: "Niezgodne pozycje", duplicate: "Możliwy duplikat",
 };
@@ -16,6 +17,7 @@ const $ = (id) => document.getElementById(id);
 let invoices = [];
 let connection = {};
 let query = "";
+let category = "";
 let zoom = 1;
 
 // --- pomocnicze ---
@@ -123,6 +125,19 @@ async function changeStatus(id, status, message) {
   }
 }
 
+async function changeCategory(invoice, value) {
+  try {
+    await api(`invoices/${invoice.id}/category`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: value }),
+    });
+    await refresh();
+    toast(`Kategoria: ${CATEGORIES[value]}. Tak samo oznaczymy następne faktury tego sprzedawcy.`);
+  } catch (error) {
+    toast(error.message, true);
+    await render(false);
+  }
+}
+
 async function changePaid(invoice, paid) {
   try {
     await api(`invoices/${invoice.id}/paid`, {
@@ -206,25 +221,32 @@ function renderList(filter) {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const rows = invoices.filter((invoice) => {
       const text = `${invoice.invoice_number} ${invoice.seller_name ?? ""} ${invoice.seller_nip} ${invoice.ksef_number}`.toLowerCase();
-      return (!filter || invoice.status === filter) && words.every((word) => text.includes(word));
+      return (!filter || invoice.status === filter) && (!category || invoice.category === category) && words.every((word) => text.includes(word));
     });
     results.replaceChildren(rows.length ? table(rows) : empty(filter));
   };
   show();
   $("view").replaceChildren(
-    h("label", { class: "search card" }, icon("search"),
+    h("div", { class: "filters" }, h("label", { class: "search card" }, icon("search"),
       h("input", {
         type: "search", placeholder: "Szukaj po numerze, sprzedawcy lub NIP", "aria-label": "Szukaj faktur", value: query,
         oninput: (event) => { query = event.target.value; show(); },
       })),
+      categorySelect(category, "Filtruj po kategorii", (value) => { category = value; show(); }, true)),
     results,
   );
+}
+
+function categorySelect(selected, label, change, all = false) {
+  return h("select", { "aria-label": label, onchange: (event) => change(event.target.value) },
+    all && h("option", { value: "" }, "Wszystkie kategorie"),
+    Object.entries(CATEGORIES).map(([value, name]) => h("option", { value, selected: value === selected }, name)));
 }
 
 function empty(filter) {
   const [title, text] = !invoices.length
     ? ["Nie ma jeszcze faktur", "KSeF jest sprawdzany automatycznie co 15 minut. Nowe faktury pojawią się tu same."]
-    : query ? ["Nic nie znaleziono", "Zmień wyszukiwany tekst."]
+    : query || category ? ["Nic nie znaleziono", "Zmień wyszukiwany tekst lub kategorię."]
     : ["Pusto", `Żadna faktura nie ma teraz statusu „${STATUSES[filter].label}”.`];
   return h("div", { class: "empty" }, h("h2", {}, title), h("p", {}, text));
 }
@@ -232,7 +254,7 @@ function empty(filter) {
 function table(rows) {
   return h("table", { class: "list" },
     h("thead", {}, h("tr", {}, ["Numer", "Sprzedawca", "Wystawiona", "Termin płatności"].map((name) => h("th", {}, name)),
-      h("th", { class: "num" }, "Brutto"), h("th", {}, "Status"))),
+      h("th", { class: "num" }, "Brutto"), h("th", {}, "Status"), h("th", {}, "Kategoria"))),
     h("tbody", {}, rows.map((invoice) => h("tr", {},
       h("td", {}, h("a", { href: `#/faktura/${invoice.id}` }, invoice.invoice_number)),
       h("td", {}, invoice.seller_name ?? "Brak nazwy", h("small", {}, `NIP ${invoice.seller_nip}`)),
@@ -242,6 +264,7 @@ function table(rows) {
       h("td", { class: "num" }, h("b", {}, money(invoice.gross_amount)), ` ${invoice.currency}`),
       h("td", {}, badge(invoice), invoice.issues.length > 0 &&
         h("small", { class: "issue" }, invoice.issues.map((issue) => ISSUES[issue.code]).join(", "))),
+      h("td", {}, CATEGORIES[invoice.category]),
     ))),
   );
 }
@@ -298,7 +321,7 @@ function paymentGroup([title, rows]) {
           invoice.status === "needs_review" && h("span", { class: "badge needs_review" }, "Do sprawdzenia przed zapłatą"))),
       h("div", { class: "account" }, invoice.bank_account
         ? [h("span", {}, account(invoice.bank_account)),
-          h("button", { class: "icon-btn", title: "Kopiuj numer rachunku", "aria-label": `Kopiuj rachunek z faktury ${invoice.invoice_number}`, onclick: () => copy(invoice.bank_account) }, icon("copy"))]
+          invoice.gross_amount > 0 && h("button", { class: "btn", "aria-label": `Dane do przelewu za fakturę ${invoice.invoice_number}`, onclick: () => openTransfer(invoice) }, icon("transfer-icon"), "Przelew")]
         : h("span", { class: "muted" }, "Brak rachunku na fakturze")),
       h("b", { class: "num" }, amount(invoice.gross_amount, invoice.currency)),
       h("button", { class: "btn", "aria-label": `Oznacz fakturę ${invoice.invoice_number} jako zapłaconą`, onclick: () => changePaid(invoice, true) }, icon("check"), "Zapłacona"),
@@ -306,13 +329,50 @@ function paymentGroup([title, rows]) {
   );
 }
 
-async function copy(text) {
+// --- dane do przelewu ---
+
+async function copy(text, button) {
   try {
     await navigator.clipboard.writeText(text);
-    toast("Skopiowano numer rachunku.");
   } catch {
-    toast("Przeglądarka nie pozwoliła skopiować numeru.", true);
+    button.replaceChildren("Nie udało się");
+    return;
   }
+  const before = [...button.childNodes];
+  button.replaceChildren(icon("check"), "Skopiowano");
+  setTimeout(() => button.replaceChildren(...before), 1500);
+}
+
+function openTransfer(invoice) {
+  // Kwota bez spacji i waluty, żeby formularz banku ją przyjął
+  const plain = (value) => value.toFixed(2).replace(".", ",");
+  const rows = [
+    ["Odbiorca", invoice.seller_name],
+    ["Rachunek", account(invoice.bank_account), invoice.bank_account],
+    ["Kwota", amount(invoice.gross_amount, invoice.currency), plain(invoice.gross_amount)],
+    ["Tytuł", `Faktura ${invoice.invoice_number}`],
+    ...(invoice.split_payment ? [
+      ["W tym VAT", amount(invoice.vat_amount, invoice.currency), invoice.vat_amount == null ? null : plain(invoice.vat_amount)],
+      ["NIP odbiorcy", invoice.seller_nip],
+      ["Nr faktury", invoice.invoice_number],
+    ] : []),
+  ].filter(([, shown]) => shown).map(([label, shown, value = shown]) => [label, shown, value]);
+  const dialog = $("transfer");
+  const copyButton = (label, text, name) => {
+    const button = h("button", { class: "btn", "aria-label": name, onclick: () => copy(text, button) }, icon("copy"), label);
+    return button;
+  };
+  dialog.replaceChildren(
+    h("header", {}, h("h2", { id: "transfer-title" }, "Dane do przelewu"),
+      h("button", { class: "icon-btn", "aria-label": "Zamknij", onclick: () => dialog.close() }, icon("close"))),
+    ...(invoice.status === "needs_review" ? [h("p", { class: "note" }, icon("alert"), "Ta faktura czeka na sprawdzenie. Wyjaśnij uwagi przed zapłatą.")] : []),
+    ...(invoice.split_payment ? [h("p", { class: "note" }, icon("alert"), "Obowiązkowa podzielona płatność. W banku wybierz przelew podzielony (MPP).")] : []),
+    h("dl", {}, rows.map(([label, shown, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, shown),
+      copyButton("Kopiuj", value, `Kopiuj: ${label}`)))),
+    h("footer", {}, copyButton("Kopiuj wszystko", rows.map(([label, , value]) => `${label}: ${value}`).join("\n"), "Kopiuj wszystkie dane"),
+      h("button", { class: "btn primary", onclick: () => { dialog.close(); changePaid(invoice, true); } }, icon("check"), "Zapłacona")),
+  );
+  dialog.showModal();
 }
 
 // --- faktura ---
@@ -407,7 +467,9 @@ function fields(invoice) {
   return h("section", { class: "card" }, h("h2", {}, "Odczytane dane"),
     h("dl", { class: "fields" }, rows.map(([field, label, value]) =>
       h("div", { class: wrong.has(field) ? "wrong" : null, onmouseenter: () => highlight(field, true), onmouseleave: () => highlight(field, false) },
-        h("dt", {}, label), value ? h("dd", {}, value) : h("dd", { class: "muted" }, "Nie podano"), value && icon(wrong.has(field) ? "alert" : "check")))));
+        h("dt", {}, label), value ? h("dd", {}, value) : h("dd", { class: "muted" }, "Nie podano"), value && icon(wrong.has(field) ? "alert" : "check"))),
+      h("div", {}, h("dt", {}, "Kategoria"),
+        h("dd", {}, categorySelect(invoice.category, "Kategoria faktury", (value) => changeCategory(invoice, value))))));
 }
 
 function issues(invoice) {
@@ -430,6 +492,8 @@ function side(invoice, steps) {
     h("div", { class: "progress" }, h("div", {}, h("span", {}, "Postęp"), h("span", {}, `${progress}%`)),
       h("progress", { value: progress, max: 100, "aria-label": "Postęp obiegu faktury" })),
     h("div", { class: "actions" }, invoice.status !== "approved" && approve, invoice.status !== "needs_review" && review,
+      !invoice.paid && invoice.bank_account && invoice.gross_amount > 0 &&
+        h("button", { class: "btn", onclick: () => openTransfer(invoice) }, icon("transfer-icon"), "Dane do przelewu"),
       h("button", { class: "btn", onclick: () => changePaid(invoice, !invoice.paid) }, invoice.paid ? "Cofnij zapłatę" : "Oznacz jako zapłaconą")),
   );
 }
@@ -481,6 +545,7 @@ async function open() {
   }
 }
 
-addEventListener("hashchange", open);
+$("transfer").addEventListener("click", (event) => { if (event.target === event.currentTarget) event.target.close(); });
+addEventListener("hashchange", () => { $("transfer").close(); open(); });
 refresh().catch((error) => toast(error.message, true)).then(open);
 setInterval(checkForNew, 20_000);

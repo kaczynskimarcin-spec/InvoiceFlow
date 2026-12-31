@@ -309,3 +309,22 @@ def test_new_invoice_arrives_without_a_click(ksef):
                 break
             time.sleep(0.05)
     assert [(i["invoice_number"], i["status"]) for i in invoices] == [("FV/1", "needs_review")]
+
+
+def test_category_is_automatic_and_learns_from_the_user(ksef, client):
+    ksef.add(1)
+    client.post("/sync")
+    first = by_number(client)["FV/1"]
+    assert (first["category"], first["category_manual"]) == ("services", False)
+    assert client.put(f"/invoices/{first['id']}/category", json={"category": "inna"}).status_code == 422
+    assert client.put("/invoices/999999/category", json={"category": "fuel"}).status_code == 404
+    assert client.put(f"/invoices/{first['id']}/category", json={"category": "materials"}).status_code == 204
+
+    ksef.add(2)
+    ksef.add(3, seller={"nip": BUYER, "name": "Inny sprzedawca"})
+    for invoice in ksef.invoices[1:]:
+        invoice["permanentStorageDate"] = (ksef.hwm + timedelta(minutes=1)).isoformat()
+    ksef.hwm += timedelta(hours=1)
+    client.post("/sync")
+    invoices = by_number(client)
+    assert [invoices[f"FV/{n}"]["category"] for n in (1, 2, 3)] == ["materials", "materials", "services"]

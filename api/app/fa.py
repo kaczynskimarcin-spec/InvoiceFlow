@@ -37,6 +37,7 @@ class Details:
     due_date: date | None = None
     paid: bool = False
     bank_account: str | None = None
+    split_payment: bool = False
     items: list[Item] = field(default_factory=list)
 
 
@@ -92,5 +93,6 @@ def parse(xml: bytes) -> Details:
         due_date=min(due_dates, default=None),  # przy ratach liczy się najbliższa
         paid=_text(invoice, "Platnosc/Zaplacono") == "1",
         bank_account=_text(invoice, "Platnosc/RachunekBankowy/NrRB"),
+        split_payment=_text(invoice, "Adnotacje/P_18A") == "1",
         items=[_item(row) for row in invoice.findall("{*}FaWiersz")],
     )

@@ -146,6 +146,9 @@ def main() -> None:
                 fa3(seller, buyer, f"FV/2/{month}", [("Hosting i domena", "mies.", "12", "49.99")], due_in_days=3),
                 fa3(seller, buyer, f"FV/3/{month}", [("Szkolenie zespołu", "szt.", "1", "2400.00")], paid=True),
                 fa3(seller, buyer, f"FV/4/{month}", [("Audyt bezpieczeństwa", "szt.", "1", "300.00")], currency="EUR"),
+                fa3(seller, buyer, f"FV/6/{month}", [("Paliwo Pb95", "l", "52.4", "5.12")], due_in_days=1),
+                fa3(seller, buyer, f"FV/7/{month}", [("Laptop 15 cali", "szt.", "4", "3900.00")], split_payment=True),
+                fa3(seller, buyer, f"FV/8/{month}", [("Papier ksero A4", "ryza", "20", "18.90")], due_in_days=30),
                 # Celowe błędy dla walidacji: inny zapis numeru FV/1 i zawyżona suma
                 fa3(seller, buyer, f"FV-01-{datetime.now():%m-%Y}", CONSULTING),
                 fa3(seller, buyer, f"FV/5/{month}", [("Serwis drukarek", "szt.", "2", "120.00")], gross_error="100"),

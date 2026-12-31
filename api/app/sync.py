@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 
+from .categories import categorize_new_invoices
 from .fa import Details, UnsupportedInvoice, parse
 from .ksef import KsefClient, KsefError, RateLimited
 from .validation import check_new_invoices
@@ -51,6 +52,7 @@ def synchronize(
         start = _start(connection, environment, nip, sync_from)
         result = SyncResult()
         check_new_invoices(connection)
+        categorize_new_invoices(connection)
         try:
             client.login(nip, token)
             while True:
@@ -134,6 +136,7 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
         "due_date": details.due_date,
         "paid": details.paid,
         "bank_account": details.bank_account,
+        "split_payment": details.split_payment,
         "seller_nip": metadata["seller"]["nip"],
         "seller_name": metadata["seller"].get("name"),
         "seller_address": details.seller_address,
@@ -160,4 +163,5 @@ def _save(connection, client: KsefClient, metadata: dict) -> bool:
                 [(invoice_id, position, *astuple(item)) for position, item in enumerate(details.items, start=1)],
             )
         check_new_invoices(connection)
+        categorize_new_invoices(connection)
     return True

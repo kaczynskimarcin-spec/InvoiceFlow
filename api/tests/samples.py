@@ -6,7 +6,7 @@ from xml.sax.saxutils import escape
 
 
 def fa3(seller: str, buyer: str, number: str, items: list[tuple], due_in_days: int = 14, paid: bool = False,
-        currency: str = "PLN", gross_error: str = "0") -> bytes:
+        currency: str = "PLN", gross_error: str = "0", split_payment: bool = False) -> bytes:
     """items: (nazwa, jednostka, ilość, cena netto); całość ze stawką 23%."""
     today = date.today()
     rows, net = [], Decimal(0)
@@ -36,7 +36,7 @@ def fa3(seller: str, buyer: str, number: str, items: list[tuple], due_in_days: i
 <Podmiot2><DaneIdentyfikacyjne><NIP>{buyer}</NIP><Nazwa>Firma Demonstracyjna S.A.</Nazwa></DaneIdentyfikacyjne>
 <Adres><KodKraju>PL</KodKraju><AdresL1>ul. Fikcyjna 1</AdresL1><AdresL2>00-000 Testowo</AdresL2></Adres><JST>2</JST><GV>2</GV></Podmiot2>
 <Fa><KodWaluty>{currency}</KodWaluty><P_1>{today}</P_1><P_2>{number}</P_2><P_13_1>{net}</P_13_1><P_14_1>{vat}</P_14_1>{vat_in_pln}<P_15>{net + vat + Decimal(gross_error)}</P_15>
-<Adnotacje><P_16>2</P_16><P_17>2</P_17><P_18>2</P_18><P_18A>2</P_18A><Zwolnienie><P_19N>1</P_19N></Zwolnienie>
+<Adnotacje><P_16>2</P_16><P_17>2</P_17><P_18>2</P_18><P_18A>{1 if split_payment else 2}</P_18A><Zwolnienie><P_19N>1</P_19N></Zwolnienie>
 <NoweSrodkiTransportu><P_22N>1</P_22N></NoweSrodkiTransportu><P_23>2</P_23><PMarzy><P_PMarzyN>1</P_PMarzyN></PMarzy></Adnotacje>
 <RodzajFaktury>VAT</RodzajFaktury>{"".join(rows)}<Platnosc>{payment}</Platnosc></Fa></Faktura>""".encode()
 

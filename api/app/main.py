@@ -16,7 +16,8 @@ from .sync import SyncConflict, SyncResult, SyncRunning, synchronize
 from .watcher import watch
 
 INVOICE_COLUMNS = """id, status, processing_note, issues, ksef_number, permanent_storage_date, form_code,
-    invoice_type, invoice_number, issue_date, due_date, paid, bank_account,
+    invoice_type, invoice_number, issue_date, due_date, paid, bank_account, split_payment,
+    category, category_manual,
     seller_nip, seller_name, seller_address, buyer_id, buyer_name, buyer_address,
     currency, net_amount, vat_amount, gross_amount, created_at"""
 
@@ -139,6 +140,21 @@ def change_status(invoice_id: int, change: StatusChange) -> None:
     with connect() as connection:
         updated = connection.execute(
             "UPDATE invoices SET status = %s WHERE id = %s", (change.status, invoice_id)
+        ).rowcount
+    if not updated:
+        raise HTTPException(404, "Nie ma takiej faktury")
+
+
+class CategoryChange(BaseModel):
+    category: Literal["fuel", "equipment", "services", "materials", "other"]
+
+
+@app.put("/invoices/{invoice_id}/category", status_code=204)
+def change_category(invoice_id: int, change: CategoryChange) -> None:
+    """Następne faktury tego sprzedawcy dostaną tę samą kategorię."""
+    with connect() as connection:
+        updated = connection.execute(
+            "UPDATE invoices SET category = %s, category_manual = true WHERE id = %s", (change.category, invoice_id)
         ).rowcount
     if not updated:
         raise HTTPException(404, "Nie ma takiej faktury")

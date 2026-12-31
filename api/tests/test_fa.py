@@ -16,6 +16,11 @@ def test_reads_details():
     assert (second.amount, second.vat_rate, second.amounts_include_vat) == (Decimal("501.00"), "23", False)
 
 
+def test_split_payment():
+    assert parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING, split_payment=True)).split_payment is True
+    assert parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING)).split_payment is False
+
+
 def test_paid_invoice_has_no_due_date():
     details = parse(fa3("1111111111", "2222222222", "FV/1", CONSULTING, paid=True))
     assert (details.paid, details.due_date) == (True, None)
