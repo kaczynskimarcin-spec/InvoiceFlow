@@ -230,6 +230,10 @@ def test_panel_and_status_change(ksef, client):
     for status in ("approved", "needs_review"):
         assert client.put(f"{path}/status", json={"status": status}).status_code == 204
         assert client.get(path).json()["status"] == status
+    for paid in (True, False):
+        assert client.put(f"{path}/paid", json={"paid": paid}).status_code == 204
+        assert client.get(path).json()["paid"] is paid
+    assert client.put("/invoices/999999/paid", json={"paid": True}).status_code == 404
     assert client.put(f"{path}/status", json={"status": "inny"}).status_code == 422
     assert client.put("/invoices/999999/status", json={"status": "approved"}).status_code == 404
     assert "InvoiceFlow" in client.get("/").text

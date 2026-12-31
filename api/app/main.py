@@ -144,5 +144,19 @@ def change_status(invoice_id: int, change: StatusChange) -> None:
         raise HTTPException(404, "Nie ma takiej faktury")
 
 
+class PaymentChange(BaseModel):
+    paid: bool
+
+
+@app.put("/invoices/{invoice_id}/paid", status_code=204)
+def change_payment(invoice_id: int, change: PaymentChange) -> None:
+    with connect() as connection:
+        updated = connection.execute(
+            "UPDATE invoices SET paid = %s WHERE id = %s", (change.paid, invoice_id)
+        ).rowcount
+    if not updated:
+        raise HTTPException(404, "Nie ma takiej faktury")
+
+
 # Na końcu, bo obsługuje wszystkie pozostałe adresy
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

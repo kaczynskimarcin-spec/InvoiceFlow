@@ -75,11 +75,12 @@ async function api(path, options) {
 }
 
 let toastTimer;
-function toast(message, error = false) {
+function toast(message, error = false, undo = null) {
   clearTimeout(toastTimer);
   const close = () => $("toast").replaceChildren();
   $("toast").replaceChildren(
     h("div", { class: error ? "error" : "" }, icon(error ? "alert" : "check-circle"), message,
+      undo && h("button", { class: "undo", onclick: undo }, "Cofnij"),
       h("button", { class: "icon-btn", "aria-label": "Zamknij komunikat", onclick: close }, icon("close"))),
   );
   if (!error) toastTimer = setTimeout(close, 5000);
@@ -122,6 +123,19 @@ async function changeStatus(id, status, message) {
   }
 }
 
+async function changePaid(invoice, paid) {
+  try {
+    await api(`invoices/${invoice.id}/paid`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paid }),
+    });
+    await refresh();
+    await render(false);
+    toast(`Faktura ${invoice.invoice_number}: ${paid ? "zapłacona" : "do zapłaty"}`, false, () => changePaid(invoice, !paid));
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 // Usługa sama sprawdza KSeF, więc otwarty panel dopytuje ją o nowe rekordy
 async function checkForNew() {
   if (document.hidden) return;
@@ -159,6 +173,7 @@ function navigation(filter) {
     link("", "Wszystkie", "doc", invoices.length),
     ...Object.entries(STATUSES).map(([key, item]) =>
       link(key, item.nav, item.icon, invoices.filter((invoice) => invoice.status === key).length)),
+    link("platnosci", "Płatności", "calendar", invoices.filter((invoice) => !invoice.paid).length),
   );
   company();
 }
@@ -229,6 +244,75 @@ function table(rows) {
         h("small", { class: "issue" }, invoice.issues.map((issue) => ISSUES[issue.code]).join(", "))),
     ))),
   );
+}
+
+// --- terminarz płatności ---
+
+const daysLeft = (invoice) => invoice.due_date && Math.round((Date.parse(invoice.due_date) - Date.parse(today())) / 86_400_000);
+
+function when(days) {
+  if (days === 0) return "dzisiaj";
+  if (days === 1) return "jutro";
+  if (days > 0) return `za ${days} dni`;
+  return days === -1 ? "1 dzień po terminie" : `${-days} dni po terminie`;
+}
+
+// Kwot w różnych walutach nie wolno dodawać do siebie
+function totals(rows) {
+  const sums = new Map();
+  for (const row of rows) sums.set(row.currency, (sums.get(row.currency) ?? 0) + Math.round(row.gross_amount * 100));
+  return sums.size ? [...sums].map(([currency, cents]) => amount(cents / 100, currency)) : ["Nic do zapłaty"];
+}
+
+function renderPayments() {
+  topbar("Terminarz płatności");
+  const unpaid = invoices.filter((invoice) => !invoice.paid)
+    .map((invoice) => ({ ...invoice, days: daysLeft(invoice) }))
+    .sort((a, b) => (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999") || a.id - b.id);
+  const between = (from, to) => unpaid.filter((row) => row.days != null && row.days >= from && row.days <= to);
+  const late = between(-Infinity, -1);
+  const tile = (label, rows, style = "") => h("div", { class: `card tile ${style}` }, h("h2", {}, label),
+    totals(rows).map((sum) => h("b", {}, sum)),
+    h("span", { class: "muted" }, `${rows.length} ${plural(rows.length, "faktura", "faktury", "faktur")}`));
+  const groups = [
+    ["Po terminie", late], ["Dzisiaj", between(0, 0)], ["Następne 7 dni", between(1, 7)],
+    ["Od 8 do 30 dni", between(8, 30)], ["Później", between(31, Infinity)],
+    ["Bez podanego terminu", unpaid.filter((row) => row.days == null)],
+  ].filter(([, rows]) => rows.length);
+  $("view").replaceChildren(
+    h("div", { class: "tiles" }, tile("Po terminie", late, late.length ? "overdue" : ""),
+      tile("Dziś i następne 7 dni", between(0, 7)), tile("Dziś i następne 30 dni", between(0, 30))),
+    ...(groups.length ? groups.map(paymentGroup) : [h("div", { class: "card empty" }, h("h2", {}, "Wszystko zapłacone"),
+      h("p", {}, "Nowa faktura do zapłaty pojawi się tu sama."))]),
+  );
+}
+
+function paymentGroup([title, rows]) {
+  return h("section", { class: "card payments" },
+    h("header", {}, h("h2", {}, title), h("b", {}, totals(rows).join(" + "))),
+    h("ul", {}, rows.map((invoice) => h("li", {},
+      h("div", { class: "when" }, h("b", {}, day(invoice.due_date) ?? "Brak terminu"),
+        invoice.days != null && h("small", { class: invoice.days < 0 ? "late" : "muted" }, when(invoice.days))),
+      h("div", { class: "who" }, h("b", {}, invoice.seller_name ?? `NIP ${invoice.seller_nip}`),
+        h("small", {}, h("a", { href: `#/faktura/${invoice.id}` }, invoice.invoice_number),
+          invoice.status === "needs_review" && h("span", { class: "badge needs_review" }, "Do sprawdzenia przed zapłatą"))),
+      h("div", { class: "account" }, invoice.bank_account
+        ? [h("span", {}, account(invoice.bank_account)),
+          h("button", { class: "icon-btn", title: "Kopiuj numer rachunku", "aria-label": `Kopiuj rachunek z faktury ${invoice.invoice_number}`, onclick: () => copy(invoice.bank_account) }, icon("copy"))]
+        : h("span", { class: "muted" }, "Brak rachunku na fakturze")),
+      h("b", { class: "num" }, amount(invoice.gross_amount, invoice.currency)),
+      h("button", { class: "btn", "aria-label": `Oznacz fakturę ${invoice.invoice_number} jako zapłaconą`, onclick: () => changePaid(invoice, true) }, icon("check"), "Zapłacona"),
+    ))),
+  );
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Skopiowano numer rachunku.");
+  } catch {
+    toast("Przeglądarka nie pozwoliła skopiować numeru.", true);
+  }
 }
 
 // --- faktura ---
@@ -345,7 +429,8 @@ function side(invoice, steps) {
     h("ol", { class: "timeline" }, steps.map((step) => h("li", { class: step.state }, step.long, h("small", {}, step.note)))),
     h("div", { class: "progress" }, h("div", {}, h("span", {}, "Postęp"), h("span", {}, `${progress}%`)),
       h("progress", { value: progress, max: 100, "aria-label": "Postęp obiegu faktury" })),
-    h("div", { class: "actions" }, invoice.status !== "approved" && approve, invoice.status !== "needs_review" && review),
+    h("div", { class: "actions" }, invoice.status !== "approved" && approve, invoice.status !== "needs_review" && review,
+      h("button", { class: "btn", onclick: () => changePaid(invoice, !invoice.paid) }, invoice.paid ? "Cofnij zapłatę" : "Oznacz jako zapłaconą")),
   );
 }
 
@@ -376,6 +461,9 @@ async function render(animate = true) {
     if (current !== latest) return; // w międzyczasie otwarto inny widok
     navigation(null);
     renderInvoice(invoice, animate);
+  } else if (section === "platnosci") {
+    navigation(section);
+    renderPayments();
   } else {
     const filter = section in STATUSES ? section : "";
     navigation(filter);

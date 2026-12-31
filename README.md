@@ -12,6 +12,7 @@ docker compose up -d --build
 ```
 
 Panel: http://localhost:8010. Nowe faktury z KSeF pojawiają się w nim same, a każdą można przejrzeć, zatwierdzić albo oznaczyć do sprawdzenia.
+Zakładka „Płatności” pokazuje, komu, ile i do kiedy trzeba zapłacić.
 
 | Adres | Działanie |
 | --- | --- |
@@ -20,6 +21,7 @@ Panel: http://localhost:8010. Nowe faktury z KSeF pojawiają się w nim same, a 
 | `GET /invoices/{id}` | faktura z pozycjami |
 | `GET /invoices/{id}/xml` | oryginalny XML z KSeF |
 | `PUT /invoices/{id}/status` | zmiana statusu: `approved` albo `needs_review` |
+| `PUT /invoices/{id}/paid` | oznaczenie faktury jako zapłaconej lub nie |
 | `GET /status` | firma, środowisko i ostatnia synchronizacja |
 
 Dokumentacja API: http://localhost:8010/docs. Usługa i baza są dostępne tylko z tego komputera.

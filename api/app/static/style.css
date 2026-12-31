@@ -79,6 +79,22 @@ main { padding: 0 24px 24px; }
 .empty { padding: 64px 24px; text-align: center; color: var(--muted); }
 .empty h2 { margin-bottom: 6px; color: var(--ink); }
 
+/* terminarz */
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.tiles .tile { display: grid; align-content: start; gap: 4px; padding: 18px 20px; }
+.tile h2 { font-size: 13px; color: var(--muted); }
+.tile b { font-size: 21px; letter-spacing: -.02em; }
+.tile.overdue b { color: var(--bad); }
+.payments { margin-top: 16px; }
+.payments header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 14px 20px; }
+.payments ul { margin: 0; padding: 0; list-style: none; }
+.payments li { display: grid; grid-template-columns: 130px minmax(0, 1.2fr) minmax(0, 1.3fr) 120px auto; gap: 16px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--line); }
+.payments small { display: block; }
+.payments .who small { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.payments .who a { color: var(--accent); }
+.payments .who a:hover { text-decoration: underline; }
+.payments .account { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+
 /* etapy */
 .steps { display: flex; list-style: none; padding: 0 5%; margin: 4px 0 20px; }
 .steps li { display: flex; align-items: center; gap: 11px; color: var(--muted); font-size: 13px; }
@@ -161,6 +177,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 
 #toast { position: fixed; top: 16px; left: 50%; translate: -50% 0; z-index: 9; max-width: min(560px, calc(100vw - 32px)); }
 #toast > div { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border: 1px solid #bfe8d0; border-radius: 10px; background: #f3fcf7; color: var(--ok); box-shadow: var(--shadow); font-weight: 500; }
+#toast .undo { padding: 4px 8px; border: 0; background: none; font-weight: 700; text-decoration: underline; }
 #toast > .error { border-color: #f3c0c0; background: #fff4f4; color: var(--bad); }
 
 @keyframes spin { to { rotate: 1turn; } }
@@ -189,6 +206,11 @@ progress::-moz-progress-bar { background: var(--accent); }
   .list td:nth-child(6) { grid-area: 2 / 2; text-align: right; }
   .list td:nth-child(4) { grid-column: 1 / -1; font-size: 13px; }
   .list td:nth-child(4) > span:not(.badge)::before { content: "Termin płatności: "; }
+  .tiles { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .payments li { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 14px 16px; }
+  .payments .who, .payments .account { grid-column: 1 / -1; }
+  .payments li > .num { grid-area: 1 / 2; }
+  .payments li > .btn { grid-column: 1 / -1; }
   .topbar h1 { font-size: 17px; overflow-wrap: anywhere; }
 }
 @media print {
